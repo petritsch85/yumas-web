@@ -136,7 +136,10 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
         else { add(latest, d, (fc[k] ?? 0) + (ac[k] ?? 0)); if (fc[k]) pending.add(d); }
       }
       const complete = new Set(days.filter(d => d < today || (d === today && !pending.has(d) && actual[d])));
-      const past = days.filter(d => d < today), rest = days.filter(d => d >= today);
+      /* "To date" is every day reported in full — today too once both shifts are in.
+         Counting only the days before today left a closed today out of the Actual
+         total while its row already showed it as actual. */
+      const past = days.filter(d => complete.has(d)), rest = days.filter(d => !complete.has(d));
       const sum = (m: Record<string, number>, ds: string[]) => ds.reduce((t, d) => t + (m[d] ?? 0), 0);
       return {
         frozen, latest, lastFc, actual, complete,
