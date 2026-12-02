@@ -6,6 +6,7 @@ import { extractFromAttachment, type Attachment } from '@/lib/bill-extract';
 import { fileBill, findDuplicate, isBillDocument } from '@/lib/inbound-bills';
 import { fileAmexStatement } from '@/lib/amex-file';
 import { fileTgtgStatement } from '@/lib/tgtg-file';
+import { fileNexiStatement, filePaypalStatement } from '@/lib/statement-file';
 
 const SECRET = process.env.INBOUND_BILLS_WEBHOOK_SECRET ?? '';
 
@@ -281,6 +282,18 @@ async function processBills(billAttachments: Attachment[], email: EmailMeta) {
           const amex = await fileAmexStatement(getSupabaseAdmin(), new Uint8Array(Buffer.from(a.Content, 'base64')), a.Name);
           if (amex) {
             console.log(`[inbound-bills] ${a.Name}: Amex statement ${amex.merchant} for ${amex.month} — filed in month-end, fee ${amex.fees.toFixed(2)} €, ${amex.linked} payouts linked${amex.unmatched.length ? `, ${amex.unmatched.length} still open` : ''}`);
+            continue;
+          }
+          /* Nexi settlement and PayPal Monatsübersicht: statements, not bills (lib/statement-file.ts). */
+          const bytes = new Uint8Array(Buffer.from(a.Content, 'base64'));
+          const nexi = await fileNexiStatement(getSupabaseAdmin(), bytes, a.Name);
+          if (nexi) {
+            console.log(`[inbound-bills] ${a.Name}: Nexi statement for ${nexi.month} — filed in month-end, fees ${nexi.feesNet.toFixed(2)} € net, ${nexi.matched} payouts linked${nexi.unmatched ? `, ${nexi.unmatched} still open` : ''}`);
+            continue;
+          }
+          const paypal = await filePaypalStatement(getSupabaseAdmin(), bytes, a.Name);
+          if (paypal) {
+            console.log(`[inbound-bills] ${a.Name}: PayPal statement for ${paypal.month} — filed in month-end${paypal.balanced ? `, fees ${paypal.fees?.toFixed(2)} €` : ', does not balance — figures not kept'}`);
             continue;
           }
         }
