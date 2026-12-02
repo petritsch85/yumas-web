@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { extractFromAttachment, type Attachment } from '@/lib/bill-extract';
 import { fileBill, findDuplicate, isBillDocument } from '@/lib/inbound-bills';
 import { fileAmexStatement } from '@/lib/amex-file';
+import { fileTgtgStatement } from '@/lib/tgtg-file';
 
 const SECRET = process.env.INBOUND_BILLS_WEBHOOK_SECRET ?? '';
 
@@ -283,6 +284,13 @@ async function processBills(billAttachments: Attachment[], email: EmailMeta) {
             continue;
           }
         }
+        /* A TGTG statement: overview into month-end and its sales into the P&L;
+           the fee invoice inside it is still filed as a bill below (lib/tgtg-file.ts). */
+        let tgtg: Awaited<ReturnType<typeof fileTgtgStatement>> = null;
+        if (isPdf((a.ContentType ?? '').toLowerCase(), a.Name.toLowerCase(), a.Content)) {
+          tgtg = await fileTgtgStatement(getSupabaseAdmin(), new Uint8Array(Buffer.from(a.Content, 'base64')));
+          if (tgtg) console.log(`[inbound-bills] ${a.Name}: TGTG statement for ${tgtg.month} — filed in month-end, ${tgtg.net.toFixed(2)} € net sales${tgtg.unknown.length ? `, unknown stores: ${tgtg.unknown.join(', ')}` : ''}`);
+        }
         const extracted = await extractFromAttachment(a);
         if (isWoltSettlement(a.Name, extracted)) {
           await setAside(a, { ...extracted, document_type: 'platform_statement' }, email);
@@ -312,6 +320,8 @@ async function processBills(billAttachments: Attachment[], email: EmailMeta) {
           continue;
         }
         const billId = await saveBillToDB(a, extracted);
+        /* TGTG deducts its fee from the payout: nothing is to be paid. */
+        if (billId && tgtg) await getSupabaseAdmin().from('bills').update({ status: 'paid' }).eq('id', billId);
         console.log(billId
           ? `[inbound-bills] ${a.Name}: saved as ${billId}`
           : `[inbound-bills] ${a.Name}: stored, but not as a payable`);
