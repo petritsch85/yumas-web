@@ -265,8 +265,19 @@ const SGA_FORECAST_2027: Record<string, number> = {
 const SGA_PLACEHOLDER: Record<string, number> = {
   'utilities|2026-09': 5000,
   'utilities|2026-10': 5000,
+  /* November 2026 (agreed 02.12.2026): rent as in Sep/Oct, utilities 5k. */
+  'rent|2026-11':      28886.02,
+  'utilities|2026-11': 5000,
   ...Object.fromEntries(MONTHS_2027.flatMap(m => Object.entries(SGA_FORECAST_2027).map(([k, v]) => [`${k}|${m}`, v]))),
 };
+
+/**
+ * Months whose payment fees are set at the share of net sales the given months
+ * ran at, until that month's Nexi statement is in. November 2026: the Sep/Oct
+ * rate (agreed 02.12.2026) — only Amex's statement had arrived, which would
+ * have shown a fraction of the month's fees as if it were all of them.
+ */
+const PAYMENT_FEE_RATE_FROM: Record<string, string[]> = { '2026-11': ['2026-09', '2026-10'] };
 
 /** Payment provider fees forecast as a share of net sales, in %, per month. */
 const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONTHS_2027.map(m => [m, 1]));
@@ -8668,6 +8679,14 @@ export default function SalesReportsPage() {
             /* A month still to come: its share of the forecast sales, until the
                providers' statements are in. */
             const feeForecast = (month: string): number | null => {
+              const base = PAYMENT_FEE_RATE_FROM[month];
+              if (base) {
+                const nexiIn = (gmNexi as Record<string, unknown>[]).some(n => String(n.period_end ?? n.period_start ?? '').startsWith(month));
+                if (nexiIn) return null;
+                const fees = base.reduce((t, m) => t + (groupPaymentFees[m] ?? 0), 0);
+                const sales = base.reduce((t, m) => t + grandTotal(m).total, 0);
+                return sales > 0 ? grandTotal(month).total * fees / sales : null;
+              }
               const pct = PAYMENT_FEE_FORECAST_PCT[month];
               if (pct === undefined || groupPaymentFees[month] !== undefined) return null;
               return grandTotal(month).total * pct / 100;
@@ -8680,8 +8699,8 @@ export default function SalesReportsPage() {
               }
               const year = colKey.slice(2);
               const hits = Object.entries(groupPaymentFees)
-                .filter(([k]) => k.startsWith(year) && k >= COGS_FROM).map(([, v]) => v);
-              const fc = Object.keys(PAYMENT_FEE_FORECAST_PCT).filter(m => m.startsWith(year)).map(feeForecast).filter((v): v is number => v !== null);
+                .filter(([k]) => k.startsWith(year) && k >= COGS_FROM && feeForecast(k) === null).map(([, v]) => v);
+              const fc = [...Object.keys(PAYMENT_FEE_FORECAST_PCT), ...Object.keys(PAYMENT_FEE_RATE_FROM)].filter(m => m.startsWith(year)).map(feeForecast).filter((v): v is number => v !== null);
               const all = [...hits, ...fc];
               return all.length ? all.reduce((t, v) => t + v, 0) : null;
             };
@@ -8961,7 +8980,8 @@ export default function SalesReportsPage() {
                           indent: true,
                           /* A placeholder has no bills behind it to open. */
                           drill: 'sga-' + l.key,
-                          assumed: colKey => sgaPlaceholder(l.key, colKey) !== null,
+                          assumed: colKey => sgaPlaceholder(l.key, colKey) !== null
+                            || (l.key === 'payment_fees' && !colKey.startsWith('FY') && !!PAYMENT_FEE_RATE_FROM[colKey] && feeForecast(colKey) !== null),
                           forecast: l.key === 'payment_fees' ? feesAreForecast : undefined,
                         }),
                         ...drillRows('sga-' + l.key),
