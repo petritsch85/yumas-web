@@ -223,6 +223,7 @@ const MONTHS_2027 = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).p
 const STAFF_PLACEHOLDER: Record<string, number> = {
   '2026-09': 110000,
   '2026-10': 103000,
+  '2026-11': 113000,
   /* 2027: the year's expected average, every month — then held between the
      bounds in STAFF_BAND_2027 against that month's sales. */
   ...Object.fromEntries(MONTHS_2027.map(m => [m, 107500])),
