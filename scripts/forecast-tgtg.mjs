@@ -38,7 +38,8 @@ for (const [key, monthly] of Object.entries(avg)) {
   const rows = (fc ?? []).filter(r => r.location_id === loc && r.shift_type === sh);
   if (!rows.length) { console.log(`  ${name(loc).padEnd(9)} ${sh.padEnd(6)} ${monthly.toFixed(0).padStart(5)} € — keine Prognosetage, übersprungen`); continue; }
   const per = monthly / rows.length;
-  const todo = rows.filter(r => !String(r.source ?? '').includes(TAG));
+  /* A figure typed by hand is the whole figure: no estimate is added to it. */
+  const todo = rows.filter(r => !String(r.source ?? '').includes(TAG) && r.source !== 'manual override');
   console.log(`  ${name(loc).padEnd(9)} ${sh.padEnd(6)} ${monthly.toFixed(0).padStart(5)} € über ${rows.length} Tage (${per.toFixed(2)} €/Tag)${todo.length < rows.length ? ` · ${rows.length - todo.length} schon enthalten` : ''}`);
   total += per * todo.length;
   if (!apply) continue;

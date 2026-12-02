@@ -15,6 +15,14 @@
  *           0.6–1.6 so one month of events cannot set a whole year.
  *  growth   2027 only, on top of today's run-rate: Westend +2 %, Eschborn +5 %,
  *           Taunus +15 % (agreed 09.11.2026).
+ *  fairs    Dinner in a Frankfurt fair week (agreed 02.12.2026): Eschborn +55 % at
+ *           the corporate fairs (Heimtextil, Ambiente, ISH, ACHEMA, Formnext) and
+ *           +5 % at the Buchmesse — its hotels fill with exhibitors; Westend +40 %
+ *           at Heimtextil, Buchmesse and Formnext. Measured on 2025–2026 fair
+ *           weeks against the same weekdays two weeks either side; lunch barely
+ *           moved, so lunch is left alone. Past fair days are kept out of the
+ *           base and the season, so the lift is not counted twice — Sep 2026's
+ *           base held Automechanika, which does not return until 2028.
  *  special  Days around Christmas and New Year take last year's ratio of that
  *           date to an ordinary day of its weekday; holiday dinners and bridge
  *           lunches take 2026's. Where a store has no history for a day, the
@@ -36,7 +44,27 @@ for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 const apply = process.argv.includes('--apply');
 
-const FROM = '2026-12-01', TO = '2027-12-31';
+/* From tomorrow: the days already traded, and the frozen forecast of the 1st, stay as they are. */
+const FROM = '2026-12-03', TO = '2027-12-31';
+
+/* Fair weeks that have been, kept out of the base and the season. */
+const PAST_FAIRS = [
+  ['2024-11-19', '2024-11-22'], ['2025-01-14', '2025-01-17'], ['2025-02-07', '2025-02-11'], ['2025-03-17', '2025-03-21'],
+  ['2025-05-03', '2025-05-08'], ['2025-10-15', '2025-10-19'], ['2025-11-18', '2025-11-21'], ['2026-01-13', '2026-01-16'],
+  ['2026-02-06', '2026-02-10'], ['2026-03-08', '2026-03-13'], ['2026-04-21', '2026-04-24'], ['2026-09-08', '2026-09-12'],
+  ['2026-10-14', '2026-10-18'], ['2026-11-17', '2026-11-20'],
+];
+const inPastFair = d => PAST_FAIRS.some(([a, b]) => d >= a && d <= b);
+/* 2027's fairs and the dinner lift each brings, per store. */
+const FAIRS_2027 = [
+  { name: 'Heimtextil',  from: '2027-01-12', to: '2027-01-15', lift: { Eschborn: 0.55, Westend: 0.40 } },
+  { name: 'Ambiente',    from: '2027-01-29', to: '2027-02-02', lift: { Eschborn: 0.55 } },
+  { name: 'ISH',         from: '2027-03-15', to: '2027-03-19', lift: { Eschborn: 0.55 } },
+  { name: 'ACHEMA',      from: '2027-06-14', to: '2027-06-18', lift: { Eschborn: 0.55 } },
+  { name: 'Buchmesse',   from: '2027-10-06', to: '2027-10-10', lift: { Eschborn: 0.05, Westend: 0.40 } },
+  { name: 'Formnext',    from: '2027-10-26', to: '2027-10-29', lift: { Eschborn: 0.55, Westend: 0.40 } },
+];
+const fairOn = (store, d, sh) => sh !== 'dinner' ? null : FAIRS_2027.find(f => d >= f.from && d <= f.to && f.lift[store]);
 const BASE_FROM = '2026-09-01', BASE_TO = '2026-10-31';
 const GROWTH_2027 = { Westend: 0.02, Eschborn: 0.05, Taunus: 0.15 };
 const SEASON_WINDOWS = { Eschborn: [['2024-11', '2025-10'], ['2025-11', '2026-10']], Westend: [['2025-11', '2026-10']], Taunus: [['2025-11', '2026-10']] };
@@ -45,7 +73,7 @@ const SEASON_DAMP = { Taunus: 0.5 };
    2.400–2.800 € while the dinners fell away — events or a lunch/dinner split,
    not a season. March 2025 was an ordinary month and stands alone. */
 const SEASON_SKIP = { Eschborn: ['2026-03'] };
-const SOURCE = 'forecast 12/2026–2027 · trimmed mean 09–10/2026 · own seasonality · growth W+2% E+5% T+15%';
+const SOURCE = 'forecast 12/2026–2027 · trimmed mean 09–10/2026 · own seasonality · growth W+2% E+5% T+15% · fairs';
 
 const page = async b => { const o = []; for (let p = 0; ; p++) { const { data, error } = await b(p); if (error) throw error; o.push(...data); if (data.length < 1000) return o; } };
 const KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -126,7 +154,7 @@ for (const L of locs) {
   for (const b of bills ?? []) if (!/^BB/i.test(b.invoice_number ?? '')) add(b.event_date, b.shift_type, Number(b.net_total ?? 0));
   const base = {};
   for (const sh of ['lunch', 'dinner']) for (let w = 0; w < 7; w++)
-    base[`${sh}|${w}`] = trimmedMean(Object.entries(day).filter(([k, v]) => { const [d, s] = k.split('|'); return s === sh && dowIdx(d) === w && v > 0; }).map(([, v]) => v));
+    base[`${sh}|${w}`] = trimmedMean(Object.entries(day).filter(([k, v]) => { const [d, s] = k.split('|'); return s === sh && dowIdx(d) === w && v > 0 && !inPastFair(d); }).map(([, v]) => v));
 
   /* ── season: own Z-reports, per shift and calendar month ── */
   const season = { lunch: {}, dinner: {} };
@@ -136,7 +164,7 @@ for (const L of locs) {
       const idx = {};
       for (const m of monthsOf(a, b)) {
         if ((SEASON_SKIP[L.name] ?? []).includes(m)) continue;
-        const v =Object.entries(zBy).filter(([k, x]) => { const [loc, d, s] = k.split('|'); return loc === L.id && s === sh && d.startsWith(m) && x > 0; }).map(([, x]) => x);
+        const v =Object.entries(zBy).filter(([k, x]) => { const [loc, d, s] = k.split('|'); return loc === L.id && s === sh && d.startsWith(m) && x > 0 && !inPastFair(d); }).map(([, x]) => x);
         if (v.length >= 4) idx[Number(m.slice(5))] = trim10(v);
       }
       const avg = mean(Object.values(idx));
@@ -195,6 +223,8 @@ for (const L of locs) {
       if (!(b > 0)) continue;
       const s = season[sh][Number(d.slice(5, 7))];
       const sp = special(d, sh);
+      const fair = fairOn(L.name, d, sh);
+      if (fair) { sp.f *= 1 + fair.lift[L.name]; sp.why = (sp.why ? sp.why + ' · ' : '') + `${fair.name} +${Math.round(fair.lift[L.name] * 100)}%`; }
       const v = b * s * (d >= '2027-01-01' ? 1 + g : 1) * sp.f;
       rows.push({ location_id: L.id, forecast_date: d, shift_type: sh, net_total: Math.round(v * 100) / 100, source: SOURCE });
       if (sp.why) report.push(`${L.name.padEnd(8)} ${d} ${sh.padEnd(6)} ×${sp.f.toFixed(2)} ${sp.why} → ${Math.round(v)}`);
@@ -225,7 +255,13 @@ const t27 = rows.filter(r => r.forecast_date.startsWith('2027')).reduce((a, r) =
 console.log(`\n2027 total ${Math.round(t27).toLocaleString('de-DE')} € · ${rows.length} shifts`);
 
 if (!apply) { console.log('\nDry run — --apply writes.'); process.exit(0); }
-const { error: delErr } = await db.from('sales_forecasts').delete().gte('forecast_date', FROM).lte('forecast_date', TO);
+/* A figure typed by hand stays: only the script's own rows are replaced. */
+const manual = new Set((await page(p => db.from('sales_forecasts').select('location_id,forecast_date,shift_type').eq('source', 'manual override').gte('forecast_date', FROM).lte('forecast_date', TO).range(p * 1000, p * 1000 + 999)))
+  .map(r => `${r.location_id}|${r.forecast_date}|${r.shift_type}`));
+const keep = rows.filter(r => !manual.has(`${r.location_id}|${r.forecast_date}|${r.shift_type}`));
+console.log(`${rows.length - keep.length} shifts keep their manual override.`);
+rows.splice(0, rows.length, ...keep);
+const { error: delErr } = await db.from('sales_forecasts').delete().gte('forecast_date', FROM).lte('forecast_date', TO).neq('source', 'manual override');
 if (delErr) { console.error(delErr.message); process.exit(1); }
 for (let i = 0; i < rows.length; i += 500) {
   const { error } = await db.from('sales_forecasts').insert(rows.slice(i, i + 500));
