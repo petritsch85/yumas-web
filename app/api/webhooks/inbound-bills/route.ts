@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { extractFromAttachment, type Attachment } from '@/lib/bill-extract';
 import { fileBill, findDuplicate, isBillDocument } from '@/lib/inbound-bills';
 import { fileAmexStatement } from '@/lib/amex-file';
+import { unlockPdf } from '@/lib/pdf-unlock';
 import { fileTgtgStatement } from '@/lib/tgtg-file';
 import { fileNexiStatement, filePaypalStatement } from '@/lib/statement-file';
 
@@ -114,7 +115,15 @@ async function saveBillToDB(attachment: Attachment, extracted: Record<string, un
 
 /** Puts the file in the bills bucket under `folder`, returning its path. */
 async function storeFile(attachment: Attachment, folder: 'bills' | 'skipped'): Promise<string> {
-  const bytes = Buffer.from(attachment.Content, 'base64');
+  let bytes: Uint8Array = Buffer.from(attachment.Content, 'base64');
+  /* An encrypted invoice prints white in the month-end folder: store it unlocked, the original beside it (lib/pdf-unlock.ts). */
+  try {
+    const unlocked = await unlockPdf(bytes);
+    if (unlocked) {
+      await getSupabaseAdmin().storage.from('bills').upload(`bills/encrypted-originals/${Date.now()}_${attachment.Name.replace(/[^a-zA-Z0-9._-]/g, '_')}`, bytes, { contentType: 'application/pdf', upsert: true });
+      bytes = unlocked;
+    }
+  } catch (e) { console.warn(`[inbound-bills] ${attachment.Name}: unlock failed`, e); }
   const fileName = attachment.Name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const path = `${folder}/${Date.now()}_${fileName}`;
   /* The bucket takes PDFs and pictures only. Sélection Prestige's invoice of

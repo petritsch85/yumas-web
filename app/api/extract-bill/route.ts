@@ -176,7 +176,16 @@ export async function POST(req: NextRequest) {
       if (dlErr || !fileBlob) {
         return NextResponse.json({ error: `Could not download PDF: ${dlErr?.message ?? 'unknown'}` }, { status: 500 });
       }
-      pdfBase64 = Buffer.from(await fileBlob.arrayBuffer()).toString('base64');
+      let fileBytes = new Uint8Array(await fileBlob.arrayBuffer());
+      /* An encrypted invoice prints white in the month-end folder: unlock it in storage now (lib/pdf-unlock.ts). */
+      try {
+        const { unlockStoredBill } = await import('@/lib/pdf-unlock');
+        if (await unlockStoredBill(admin, storagePath)) {
+          const { data: again } = await admin.storage.from('bills').download(storagePath);
+          if (again) fileBytes = new Uint8Array(await again.arrayBuffer());
+        }
+      } catch (e) { console.warn('[extract-bill] unlock failed:', e); }
+      pdfBase64 = Buffer.from(fileBytes).toString('base64');
     }
 
     const runExtraction = async (): Promise<Record<string, unknown>> => {
