@@ -45,7 +45,8 @@ export async function unlockStoredBill(admin: SupabaseClient, path: string): Pro
   if (!unlocked) return false;
   const keep = `bills/encrypted-originals/${path.split('/').pop()}`;
   await admin.storage.from('bills').upload(keep, original, { contentType: 'application/pdf', upsert: true });
-  const { error } = await admin.storage.from('bills').upload(path, unlocked, { contentType: 'application/pdf', upsert: true });
+  /* A short cache: the old, encrypted copy is otherwise served from the CDN for up to an hour after the swap. */
+  const { error } = await admin.storage.from('bills').upload(path, unlocked, { contentType: 'application/pdf', upsert: true, cacheControl: '60' });
   if (error) throw new Error(`unlock ${path}: ${error.message}`);
   return true;
 }
