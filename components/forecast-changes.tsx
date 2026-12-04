@@ -5,15 +5,18 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Lock } from 'lucide-react';
 import { supabase } from '@/lib/supabase-browser';
 import { dailySalesActuals } from '@/lib/daily-sales-actuals';
-import type { Snapshot } from '@/lib/forecast-snapshot';
+import type { Snapshot, DaySnapshots } from '@/lib/forecast-snapshot';
 
 /**
  * How good the forecast was — as it stood on the 1st, and as it stands now.
  *
  * Three figures per day:
  *  - Frozen: the month's forecast copied on the 1st and never touched again.
- *  - Latest: the live forecast, which bookings and adjustments keep moving.
- *    For a day that has passed it is the last forecast made before it.
+ *  - Latest: the live forecast, which bookings and adjustments keep moving,
+ *    until 08:00 on the day — then frozen, because by eight the staffing and
+ *    stock for the day are set (lib/forecast-snapshot.ts freezeDay). The
+ *    actual is judged against that 8 o'clock figure. Days before the 8am
+ *    freeze existed (04.12.2026) show the last forecast made for them.
  *  - Actual: what was reported, read fresh each time — Wolt's figures come in
  *    five days late, so a day's actual can still rise after it is shown.
  *
@@ -52,13 +55,16 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
   }, [month, y, mo]);
   const from = days[0], to = days[days.length - 1];
 
-  const { data: snapshot, isLoading: snapLoading } = useQuery({
+  const { data: snapData, isLoading: snapLoading } = useQuery({
     queryKey: ['forecast-snapshot', month],
     queryFn: async () => {
       const r = await fetch(`/api/forecast-snapshot?month=${month}`);
-      return ((await r.json()).snapshot ?? null) as Snapshot | null;
+      const j = await r.json();
+      return { snapshot: (j.snapshot ?? null) as Snapshot | null, days: (j.days ?? {}) as DaySnapshots };
     },
   });
+  const snapshot = snapData?.snapshot ?? null;
+  const daySnaps = snapData?.days;
   const { data: latestRows = [] } = useQuery({
     queryKey: ['sales-forecasts-month', month],
     queryFn: async () => {
@@ -117,6 +123,12 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
       const frozen: Record<string, number> = {}, lastFc: Record<string, number> = {}, actual: Record<string, number> = {}, latest: Record<string, number> = {};
       const add = (m: Record<string, number>, d: string, v: number) => { m[d] = (m[d] ?? 0) + v; };
       for (const r of snapshot?.rows ?? []) if (inScope(sc, r.location_id) && inShift(r.shift_type)) add(frozen, r.forecast_date, Number(r.net_total));
+      /* at8: the forecast frozen at 08:00 on the day, where the day has one. */
+      const at8: Record<string, number> = {};
+      for (const [d, snap] of Object.entries(daySnaps ?? {})) {
+        at8[d] = 0;
+        for (const r of snap.rows) if (inScope(sc, r.location_id) && inShift(r.shift_type)) add(at8, d, Number(r.net_total));
+      }
 
       const fc: Record<string, number> = {}, ac: Record<string, number> = {};
       for (const r of latestRows) if (inScope(sc, r.location_id) && inShift(r.shift_type)) {
@@ -141,19 +153,30 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
          total while its row already showed it as actual. */
       const past = days.filter(d => complete.has(d)), rest = days.filter(d => !complete.has(d));
       const sum = (m: Record<string, number>, ds: string[]) => ds.reduce((t, d) => t + (m[d] ?? 0), 0);
+      /* The Latest column: frozen at eight where it was; a day already gone
+         without that freeze keeps the last forecast made for it; today before
+         eight and the days ahead show the live forecast. */
+      const shown: Record<string, number> = {}, isFrozen8: Record<string, boolean> = {};
+      for (const d of days) {
+        if (d in at8) { shown[d] = at8[d]; isFrozen8[d] = true; }
+        else if (d < today) shown[d] = lastFc[d] ?? 0;
+        else shown[d] = latest[d] ?? 0;
+      }
+      /* What the actual is judged against: the 8 o'clock figure, or before it existed the last forecast. */
+      const judged: Record<string, number> = Object.fromEntries(days.map(d => [d, d in at8 ? at8[d] : (lastFc[d] ?? 0)]));
       return {
-        frozen, latest, lastFc, actual, complete,
+        frozen, latest, lastFc, actual, complete, shown, isFrozen8, judged,
         frozenTotal: sum(frozen, days),
-        latestTotal: sum(latest, days),
+        latestTotal: sum(shown, days),
         actualToDate: sum(actual, past),
         frozenToDate: sum(frozen, past),
-        lastFcToDate: sum(lastFc, past),
+        lastFcToDate: sum(judged, past),
         outlookFrozen: sum(actual, past) + sum(frozen, rest),
         outlookLatest: sum(actual, past) + sum(latest, rest),
       };
     };
     return Object.fromEntries(scopes.map(s => [s.id, { name: s.name, ...build(s.id) }]));
-  }, [snapshot, latestRows, actuals, reported, locations, days, today, shift]);
+  }, [snapshot, daySnaps, latestRows, actuals, reported, locations, days, today, shift]);
 
   const sel = table[scope];
   const monthStarted = today >= from;
@@ -239,17 +262,17 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
             <tr>
               <th className="px-3 py-2 text-left font-semibold align-bottom">Day</th>
               <th className={th}>Forecast on the 1st</th>
-              <th className={th}>Latest forecast</th>
-              <th className={th}>Forecast change</th>
+              <th className={th}>Latest forecast<span className="block font-normal text-[10px] text-gray-400">frozen at 08:00 on the day</span></th>
+              <th className={th}>Forecast change<span className="block font-normal text-[10px] text-gray-400">latest (8:00) vs. 1st</span></th>
               <th className={th}>Actual</th>
               <th className={th}>Actual vs. 1st</th>
-              <th className={th}>Actual vs. last forecast<span className="block font-normal text-[10px] text-gray-400">as forecast the day before</span></th>
+              <th className={th}>Actual vs. latest forecast<span className="block font-normal text-[10px] text-gray-400">vs. 8:00 figure (before 04.12: last forecast)</span></th>
             </tr>
           </thead>
           <tbody>
             {days.map(d => {
               const done = sel.complete.has(d);
-              const fz = sel.frozen[d], lt = sel.latest[d], lf = sel.lastFc[d], ac = done && (sel.actual[d] || fz) ? (sel.actual[d] ?? 0) : undefined;
+              const fz = sel.frozen[d], lt = sel.shown[d], lf = sel.judged[d], at8 = sel.isFrozen8[d], ac = done && (sel.actual[d] || fz) ? (sel.actual[d] ?? 0) : undefined;
               const acToday = d === today && !done ? sel.actual[d] : undefined;
               const isToday = d === today;
               return (
@@ -259,8 +282,8 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
                     {d.slice(8)}.{d.slice(5, 7)}.{isToday ? <span className="ml-1.5 text-[10px] text-blue-600 font-semibold">today</span> : null}
                   </td>
                   <td className={`${td} text-gray-700`}>{snapshot && fz ? eur(fz) : <span className="text-gray-300">—</span>}</td>
-                  {/* Blue once the day is reported in full; orange while any of it is still forecast. */}
-                  <td className={`${td} ${done ? 'text-blue-700' : 'text-orange-600 italic'}`}>{lt ? eur(lt) : <span className="text-gray-300">—</span>}</td>
+                  {/* Plain once frozen at eight (or the day is past); orange and live until then. */}
+                  <td className={`${td} ${at8 || d < today ? 'text-gray-800' : 'text-orange-600 italic'}`} title={at8 ? 'Frozen at 08:00 on the day' : d < today ? 'Last forecast made for the day (before the 8am freeze existed)' : 'Live — freezes at 08:00 on the day'}>{lt ? eur(lt) : <span className="text-gray-300">—</span>}{at8 ? <Lock size={9} className="inline ml-1 -mt-0.5 text-gray-400" /> : null}</td>
                   <td className={td}><Delta v={snapshot && (fz || lt) ? (lt ?? 0) - (fz ?? 0) : null} muted /></td>
                   <td className={`${td} text-blue-700`}>
                     {ac ? eur(ac)

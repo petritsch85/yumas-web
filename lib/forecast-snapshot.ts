@@ -62,3 +62,45 @@ export async function freezeMonth(admin: SupabaseClient, month: string, force = 
   if (upErr) throw new Error(upErr.message);
   return snap;
 }
+
+/**
+ * Each day's forecast as it stood at 08:00 on that day.
+ *
+ * By eight the staffing and the stock for the day are set, so that is the
+ * forecast the day is run on and the one its actual should be judged against.
+ * Until then forecasts, rotas and orders can still move together; after it,
+ * a change no longer changes what the day was prepared for. One file per
+ * month, keyed by date, written once per day and never touched again.
+ */
+export type DaySnapshots = Record<string, { frozenAt: string; rows: SnapshotRow[] }>;
+const dayPath = (month: string) => `forecast-snapshots/days-${month}.json`;
+
+export async function readDaySnapshots(admin: SupabaseClient, month: string): Promise<DaySnapshots> {
+  const { data } = await admin.storage.from(BUCKET).download(dayPath(month));
+  if (!data) return {};
+  try { return JSON.parse(await data.text()) as DaySnapshots; } catch { return {}; }
+}
+
+/** Freezes `date` (2026-12-04) unless it already is. Returns the frozen rows. */
+export async function freezeDay(admin: SupabaseClient, date: string, force = false) {
+  const month = date.slice(0, 7);
+  const all = await readDaySnapshots(admin, month);
+  if (all[date] && !force) return all[date];
+  const { data, error } = await admin.from('sales_forecasts')
+    .select('location_id,forecast_date,shift_type,net_total').eq('forecast_date', date);
+  if (error) throw new Error(error.message);
+  /* What is already on the books for the day — a webshop pre-order, an event
+     invoiced ahead — is part of what the day was prepared for, as in the live
+     forecast the page shows until eight. */
+  const { data: locs } = await admin.from('locations').select('id,name').eq('type', 'restaurant');
+  const known = await dailySalesActuals(admin, (locs ?? []) as { id: string; name: string }[], date, date);
+  const booked: SnapshotRow[] = Object.entries(known).map(([k, v]) => {
+    const [location_id, forecast_date, shift] = k.split('|');
+    return { location_id, forecast_date, shift_type: shift as SnapshotRow['shift_type'], net_total: Math.round(v * 100) / 100, booked: true };
+  });
+  all[date] = { frozenAt: new Date().toISOString(), rows: [...((data ?? []) as SnapshotRow[]), ...booked] };
+  const { error: upErr } = await admin.storage.from(BUCKET)
+    .upload(dayPath(month), JSON.stringify(all), { contentType: 'application/json', upsert: true });
+  if (upErr) throw new Error(upErr.message);
+  return all[date];
+}

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
-import { readSnapshot, freezeMonth } from '@/lib/forecast-snapshot';
+import { readSnapshot, freezeMonth, readDaySnapshots } from '@/lib/forecast-snapshot';
 
 /**
  * The frozen start-of-month forecast.
@@ -12,7 +12,10 @@ const MONTH = /^\d{4}-\d{2}$/;
 export async function GET(req: NextRequest) {
   const month = req.nextUrl.searchParams.get('month') ?? '';
   if (!MONTH.test(month)) return NextResponse.json({ error: 'month must look like 2026-11' }, { status: 400 });
-  return NextResponse.json({ snapshot: await readSnapshot(getSupabaseAdmin(), month) });
+  const admin = getSupabaseAdmin();
+  /* days: each day's forecast as frozen at 08:00 on the day. */
+  const [snapshot, days] = await Promise.all([readSnapshot(admin, month), readDaySnapshots(admin, month)]);
+  return NextResponse.json({ snapshot, days });
 }
 
 export async function POST(req: NextRequest) {
