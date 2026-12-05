@@ -7,7 +7,7 @@ import {
   Upload, FileCheck, AlertCircle, Loader2,
   CheckCircle2, Clock, Banknote, Trash2,
   ChevronDown, Eye, EyeOff, X, Save, Pencil, Download, BookOpen, Send, FileText,
-  FilePlus, Plus, FileDown, Camera, FileUp, ReceiptText, Check,
+  FilePlus, Plus, FileDown, Camera, FileUp, ReceiptText, Check, ClipboardList,
 } from 'lucide-react';
 import type { BillData, LineItem } from '@/components/bills/BillDocument';
 import { splitAdHocNet, EVENT_EFFECTIVE_RATE, type AdHocVat, netFromGross } from '@/lib/event-vat';
@@ -764,6 +764,22 @@ export default function OutgoingBillsPage() {
    */
   const [pasteReady, setPasteReady] = useState(false);
 
+  /* ── Import Summary: a billing summary (screenshots of the "ABRECHNUNG – …"
+     message) read into the form — recipient, positions with their VAT, the
+     deposit, the email address. app/api/extract-summary. ── */
+  const [summaryOpen,     setSummaryOpen]     = useState(false);
+  const [summaryImages,   setSummaryImages]   = useState<{ base64: string; dataUrl: string }[]>([]);
+  const [summaryReading,  setSummaryReading]  = useState(false);
+  const [summaryNotes,    setSummaryNotes]    = useState<string[]>([]);
+  const [summaryEmail,    setSummaryEmail]    = useState('');
+  const summaryOpenRef = useRef(false);
+  summaryOpenRef.current = summaryOpen;
+  const summaryInputRef = useRef<HTMLInputElement>(null);
+  const addSummaryFiles = async (files: File[]) => {
+    const imgs = await Promise.all(files.filter(f => f.type.startsWith('image/')).map(f => compressImage(f, 2000, 0.85)));
+    setSummaryImages(prev => [...prev, ...imgs].slice(0, 6));
+  };
+
   const handleReceiptFile = (file: File) => {
     if (file.type === 'application/pdf') handleOrderbirdPdf(file);
     else handleReceiptImage(file);
@@ -781,6 +797,11 @@ export default function OutgoingBillsPage() {
     const onPaste = (e: ClipboardEvent) => {
       if (extractingReceipt || extractingOrderbird) return;
       const items = Array.from(e.clipboardData?.items ?? []);
+      if (summaryOpenRef.current) {
+        const files = items.filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter((f): f is File => !!f);
+        if (files.length) { e.preventDefault(); void addSummaryFiles(files); }
+        return;
+      }
       const image = items.find(i => i.kind === 'file' && i.type.startsWith('image/'));
       if (!image) return;                      // plain text paste — leave it alone
       const file = image.getAsFile();
@@ -922,6 +943,91 @@ export default function OutgoingBillsPage() {
     }
   };
 
+  const readSummary = async () => {
+    if (!summaryImages.length) return;
+    setSummaryReading(true);
+    try {
+      const res = await fetch('/api/extract-summary', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images: summaryImages.map(i => ({ base64: i.base64, mediaType: 'image/jpeg' })) }),
+      });
+      const json = await res.json().catch(() => ({ error: 'Unreadable answer' }));
+      if (!res.ok) throw new Error(json.error ?? 'Reading failed');
+      const d = json.data as {
+        eventDate?: string | null; issuingLocation?: string | null;
+        recipient?: { company?: string | null; extra?: string | null; contact?: string | null; street?: string | null; postcode?: string | null; city?: string | null } | null;
+        poNumber?: string | null; emailTo?: string | null; emailCc?: string[]; language?: 'de' | 'en';
+        lines?: { description: string; net: number; vat: AdHocVat }[];
+        depositInvoiceNumber?: string | null; depositNet?: number | null; statedNetTotal?: number | null; notes?: string[];
+      };
+
+      /* An invoice to a firm, positions typed net, each with its own VAT. */
+      handleBillTypeChange('dinner');
+      setDocKind('invoice');
+      setInputMode('adhoc');
+      setAdHocGross(false);
+      const lines = (d.lines ?? []).filter(l => l.description && Number.isFinite(Number(l.net)));
+      if (lines.length) setAdHocLines(lines.map(l => ({
+        id: uid(), description: l.description, amount: String(Math.round(Number(l.net) * 100) / 100),
+        vat: (l.vat === 'event' || l.vat === 0 || l.vat === 7 || l.vat === 19 ? l.vat : 19) as AdHocVat,
+      })));
+      if (d.eventDate) { const [y, m, day] = d.eventDate.split('-'); setBillEventDate(`${day}.${m}.${y}`); }
+      if (d.issuingLocation) setBillIssuingLoc(d.issuingLocation);
+
+      /* The recipient: a customer already in the registry brings what is saved
+         with it; otherwise the summary's own address. */
+      const r = d.recipient;
+      if (r?.company) {
+        let known: Customer | undefined;
+        try {
+          const cr = await fetch(`/api/customers?q=${encodeURIComponent(r.company.split(/\s+/).slice(0, 2).join(' '))}`);
+          const list = (await cr.json()) as Customer[] | { customers?: Customer[] };
+          const rows = Array.isArray(list) ? list : (list.customers ?? []);
+          const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+          known = rows.find(c => key(c.company_name) === key(r.company!))
+            ?? rows.find(c => key(r.company!).startsWith(key(c.company_name)) || key(c.company_name).startsWith(key(r.company!)));
+        } catch { /* fill from the summary */ }
+        if (known) applyCustomer(known);
+        else {
+          setCompany(r.company); setExtra(r.extra ?? ''); setContactName(r.contact ?? '');
+          setStreet(r.street ?? ''); setPostcode(r.postcode ?? ''); setCity(r.city ?? '');
+          setPoNumber(d.poNumber ?? '');
+        }
+        /* The summary is the newer word on the person to address. */
+        if (r.contact) setContactName(r.contact);
+      }
+      if (d.poNumber) setPoNumber(d.poNumber);
+
+      /* The deposit to deduct, by its invoice number. */
+      const notes = [...(d.notes ?? [])];
+      if (d.depositInvoiceNumber) {
+        const dep = bills.find(b => (b.invoice_number ?? '').replace(/\s/g, '') === d.depositInvoiceNumber!.replace(/\s/g, ''));
+        if (dep) {
+          setAnzahlungBillId(dep.id);
+          if (d.depositNet != null && Math.abs(Number(dep.net_total ?? 0) - d.depositNet) > 0.01)
+            notes.unshift(`Anzahlung ${d.depositInvoiceNumber}: the summary says ${fmtEur(d.depositNet)} net, the invoice on file is ${fmtEur(Number(dep.net_total ?? 0))} — please check.`);
+        } else notes.unshift(`Anzahlung ${d.depositInvoiceNumber} not found among the invoices — pick it by hand.`);
+      }
+
+      /* The positions must add up to the summary's own net sum. */
+      const sum = lines.reduce((s, l) => s + Number(l.net), 0);
+      if (d.statedNetTotal && Math.abs(sum - d.statedNetTotal) > 0.02)
+        notes.unshift(`The positions come to ${fmtEur(sum)} net, the summary says ${fmtEur(d.statedNetTotal)} — please check the lines.`);
+      if (d.emailCc?.length) notes.push(`CC: ${d.emailCc.join(', ')}`);
+      if (d.language === 'en') notes.push('Correspondence with this customer is in English.');
+      setSummaryEmail(d.emailTo ?? '');
+      setSummaryNotes(notes);
+      setSummaryOpen(false);
+      setSummaryImages([]);
+      setReceiptSuccess(true);
+      setTimeout(() => setReceiptSuccess(false), 4000);
+    } catch (err) {
+      alert(`Could not read the summary: ${err instanceof Error ? err.message : 'unknown error'}`);
+    } finally {
+      setSummaryReading(false);
+    }
+  };
+
   const handleOrderbirdPdf = async (file: File) => {
     setExtractingOrderbird(true);
     setReceiptSuccess(false);
@@ -1005,7 +1111,7 @@ export default function OutgoingBillsPage() {
       const url = URL.createObjectURL(blob);
       setPendingBlob(blob);
       setPendingPdfUrl(url);
-      setSendEmail('');
+      setSendEmail(summaryEmail);
       setSendError(null);
       setSendModal(true);
     } catch (err: any) {
@@ -2605,8 +2711,58 @@ export default function OutgoingBillsPage() {
                   e.target.value = '';
                 }}
               />
+              <button
+                type="button"
+                onClick={() => { setSummaryImages([]); setSummaryOpen(true); }}
+                disabled={extractingReceipt || extractingOrderbird || summaryReading}
+                className="flex items-center gap-2 px-4 py-2 bg-white text-purple-700 text-sm font-semibold rounded-lg border-2 border-purple-600 hover:bg-purple-50 disabled:opacity-60 transition-colors"
+              >
+                {summaryReading ? <><Loader2 size={14} className="animate-spin" /> Reading…</> : <><ClipboardList size={14} /> Import Summary</>}
+              </button>
             </div>
           </div>
+
+          {/* What the summary asked for that the form cannot hold */}
+          {summaryNotes.length > 0 && (
+            <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 text-sm text-purple-900 relative">
+              <button type="button" onClick={() => setSummaryNotes([])} className="absolute top-3 right-3 text-purple-400 hover:text-purple-700"><X size={14} /></button>
+              <p className="font-semibold mb-1.5">From the summary — please check</p>
+              <ul className="list-disc pl-5 space-y-0.5">{summaryNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+            </div>
+          )}
+
+          {summaryOpen && (
+            <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => !summaryReading && setSummaryOpen(false)}>
+              <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl p-6 space-y-4" onClick={e => e.stopPropagation()}
+                onDragOver={e => e.preventDefault()}
+                onDrop={e => { e.preventDefault(); void addSummaryFiles(Array.from(e.dataTransfer.files)); }}>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-bold text-gray-900">Import Summary</h3>
+                  <button type="button" onClick={() => setSummaryOpen(false)} disabled={summaryReading} className="text-gray-400 hover:text-gray-700"><X size={18} /></button>
+                </div>
+                <p className="text-sm text-gray-500">Paste the screenshots of the summary with <kbd className="px-1 border rounded">Ctrl</kbd>+<kbd className="px-1 border rounded">V</kbd> (one after another), drop them here, or pick them. All of them are read together as one summary.</p>
+                <div className="flex flex-wrap gap-2 min-h-[96px] border-2 border-dashed border-purple-200 rounded-xl p-3">
+                  {summaryImages.length === 0 && <span className="text-sm text-gray-400 m-auto">No screenshots yet</span>}
+                  {summaryImages.map((im, i) => (
+                    <div key={i} className="relative">
+                      <img src={im.dataUrl} alt={`Screenshot ${i + 1}`} className="h-24 rounded border border-gray-200" />
+                      <button type="button" onClick={() => setSummaryImages(prev => prev.filter((_, j) => j !== i))}
+                        className="absolute -top-2 -right-2 bg-white rounded-full border border-gray-300 p-0.5 text-gray-500 hover:text-red-600"><X size={12} /></button>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button type="button" onClick={() => summaryInputRef.current?.click()} className="text-sm font-semibold text-purple-700 hover:underline">Choose files…</button>
+                  <input ref={summaryInputRef} type="file" accept="image/*" multiple className="hidden"
+                    onChange={e => { void addSummaryFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+                  <button type="button" onClick={readSummary} disabled={!summaryImages.length || summaryReading}
+                    className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white text-sm font-semibold rounded-lg hover:bg-purple-700 disabled:opacity-50">
+                    {summaryReading ? <><Loader2 size={14} className="animate-spin" /> Reading…</> : <>Read and fill in</>}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Bill type */}
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
