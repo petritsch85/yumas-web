@@ -264,7 +264,7 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
               <th className={th}>Forecast on the 1st</th>
               <th className={th}>Latest forecast<span className="block font-normal text-[10px] text-gray-400">frozen at 08:00 on the day</span></th>
               <th className={th}>Forecast change<span className="block font-normal text-[10px] text-gray-400">latest (8:00) vs. 1st</span></th>
-              <th className={th}>Actual</th>
+              <th className={th}>Actual<span className="block font-normal text-[10px] text-gray-400">+ latest forecast ahead</span></th>
               <th className={th}>Actual vs. 1st</th>
               <th className={th}>Actual vs. latest forecast<span className="block font-normal text-[10px] text-gray-400">vs. 8:00 figure (before 04.12: last forecast)</span></th>
             </tr>
@@ -286,8 +286,12 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
                   <td className={`${td} ${at8 || d < today ? 'text-gray-800' : 'text-orange-600 italic'}`} title={at8 ? 'Frozen at 08:00 on the day' : d < today ? 'Last forecast made for the day (before the 8am freeze existed)' : 'Live — freezes at 08:00 on the day'}>{lt ? eur(lt) : <span className="text-gray-300">—</span>}{at8 ? <Lock size={9} className="inline ml-1 -mt-0.5 text-gray-400" /> : null}</td>
                   <td className={td}><Delta v={snapshot && (fz || lt) ? (lt ?? 0) - (fz ?? 0) : null} muted /></td>
                   <td className={`${td} text-blue-700`}>
+                    {/* Reported days in blue; the days still to come carry the latest
+                        forecast (orange), so the column adds up to the best estimate
+                        of the month. Today, before it is fully reported: what is in
+                        so far plus the forecast for the shifts still open. */}
                     {ac ? eur(ac)
-                      : acToday ? <span title="Reported so far today — the rest of the day is still forecast">{eur(acToday)}<span className="ml-1 text-[10px] text-gray-400">so far</span></span>
+                      : sel.latest[d] ? <span className="text-orange-600 italic" title={acToday ? `${eur(acToday)} reported so far + forecast for the shifts still open` : 'Latest forecast'}>{eur(sel.latest[d])}</span>
                       : <span className="text-gray-300">—</span>}
                   </td>
                   <td className={td}><Delta v={snapshot && ac !== undefined ? (ac ?? 0) - (fz ?? 0) : null} /></td>
@@ -302,9 +306,10 @@ export function ForecastChanges({ locations }: { locations: Loc[] }) {
               <td className={td}>{snapshot ? eur(sel.frozenTotal) : '—'}</td>
               <td className={`${td} text-orange-600`}>{eur(sel.latestTotal)}</td>
               <td className={td}><Delta v={snapshot ? sel.latestTotal - sel.frozenTotal : null} /></td>
-              <td className={`${td} text-blue-700`}>{sel.actualToDate ? eur(sel.actualToDate) : '—'}</td>
-              <td className={td}><Delta v={snapshot && sel.actualToDate ? sel.actualToDate - sel.frozenToDate : null} /></td>
-              <td className={td}><Delta v={sel.actualToDate ? sel.actualToDate - sel.lastFcToDate : null} /></td>
+              {/* The month's best running estimate: actual to date plus the latest forecast for the rest. */}
+              <td className={`${td} text-blue-700`} title={`Actual to date ${eur(sel.actualToDate)} + latest forecast for the rest ${eur(sel.outlookLatest - sel.actualToDate)}`}>{eur(sel.outlookLatest)}</td>
+              <td className={td}><Delta v={snapshot ? sel.outlookLatest - sel.frozenTotal : null} /></td>
+              <td className={td}><Delta v={sel.outlookLatest - sel.latestTotal} /></td>
             </tr>
           </tfoot>
         </table>
