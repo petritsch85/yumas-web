@@ -1794,6 +1794,9 @@ export default function DeliveryPage() {
   const skippedStores = new Set(run?.skipped_stores ?? []);
   const requiredStores = STORES.filter(s => s in STORE_CONFIRM_COL && !skippedStores.has(s));
   const allStoresConfirmed = requiredStores.every(s => !!storeConfirmedAt(s));
+  /* A delivering store with no list yet: its inventory is not linked, or linked but not built. */
+  const waitingStores = run && !isPreview ? requiredStores.filter(s => !storeConfirmedAt(s) && !lines.some(l => l.location_name === s)) : [];
+  const confirmedCount = requiredStores.filter(s => !!storeConfirmedAt(s)).length;
   const deliveryStarted = !!run?.delivery_started_at;
   const storePackingDone: Record<string, string> = run?.store_packing_finished_at ?? {};
   const deliveryStores = STORES.filter(s => s !== 'ZK') as Store[];
@@ -1842,13 +1845,30 @@ export default function DeliveryPage() {
   });
 
   /* ─ Generate delivery list ─ */
-  const handleGenerate = async () => {
+  /**
+   * Builds the packing lists, store by store.
+   *
+   * Each store is built from its own linked inventory, so Westend and Eschborn
+   * can be finished on a Sunday while Bahnhofsviertel's inventory only comes on
+   * Tuesday morning. A store already confirmed is never rebuilt — its reviewed
+   * quantities stay as they are; de-confirm it first to rebuild it. A store
+   * whose inventory is not linked yet gets no list at all ("waiting"), rather
+   * than a full-target list that looks real. `only` limits the build to those
+   * stores ("Generate Taunus").
+   */
+  const handleGenerate = async (only?: Store[]) => {
     setGenerating(true);
     setGenerateError('');
     try {
       const dayKey = DAY_KEY_MAP[dayOfWeek] as DayKey;
       // ZK is the production kitchen — excluded from delivery runs
-      const deliveryStores = STORES.filter(s => s !== 'ZK');
+      const deliveryStores = STORES.filter(s => s !== 'ZK')
+        .filter(s => !only || only.includes(s))
+        .filter(s => !(run && storeConfirmedAt(s)) && !skippedStores.has(s));
+      if (deliveryStores.length === 0) {
+        setGenerateError('All stores are confirmed — de-confirm a store to rebuild its list.');
+        return;
+      }
 
       type InvItemRow = { name: string; section: string; unit: string; sort_order: number; store_sort_orders: Record<string, number> | null; store_targets: Record<string, Record<string, number>> | null };
       const storeData: {
@@ -1866,7 +1886,7 @@ export default function DeliveryPage() {
           .eq('linked_delivery_date', targetDate)
           .is('deleted_at', null)
           .order('submitted_at', { ascending: false }).limit(1);
-        if (!submissions || submissions.length === 0) missingInventoryStores.push(store);
+        if (!submissions || submissions.length === 0) { missingInventoryStores.push(store); continue; }
 
         const { data: invItemsRaw } = await supabase
           .from('inventory_items')
@@ -1888,13 +1908,18 @@ export default function DeliveryPage() {
         });
       }
 
-      const { data: runRow, error: runErr } = await supabase
-        .from('delivery_runs').upsert({ delivery_date: targetDate, status: 'draft' }, { onConflict: 'delivery_date' })
-        .select().single();
-      if (runErr) throw runErr;
-
-      const runId = (runRow as DeliveryRun).id;
-      await supabase.from('delivery_run_lines').delete().eq('run_id', runId);
+      /* The run is created once and kept; only the stores built now are replaced. */
+      let runId = run?.id as string | undefined;
+      if (!runId) {
+        const { data: runRow, error: runErr } = await supabase
+          .from('delivery_runs').upsert({ delivery_date: targetDate, status: 'draft' }, { onConflict: 'delivery_date' })
+          .select().single();
+        if (runErr) throw runErr;
+        runId = (runRow as DeliveryRun).id;
+      }
+      /* A store being built — or found waiting — loses its old lines; the others keep theirs. */
+      const replaced = [...storeData.map(s => s.store), ...missingInventoryStores];
+      await supabase.from('delivery_run_lines').delete().eq('run_id', runId).in('location_name', replaced);
 
       const allLines: Omit<DeliveryLine, 'id' | 'created_at'>[] = [];
       for (const { store, submission, invItems } of storeData) {
@@ -1925,14 +1950,17 @@ export default function DeliveryPage() {
         if (linesErr) throw linesErr;
       }
 
-      const allSubmitted = storeData.every(s => s.submission !== null);
+      /* Ready once every delivering store has a list. */
+      const { data: built } = await supabase.from('delivery_run_lines').select('location_name').eq('run_id', runId);
+      const withLines = new Set((built ?? []).map(r => r.location_name as string));
+      const allSubmitted = STORES.filter(s => s !== 'ZK' && !skippedStores.has(s)).every(s => withLines.has(s));
 
       // Snapshot inventory comments from the submissions used to build this run.
       // Stored separately from manager overrides (store_notes) so that:
       //  - the comment is permanently linked to THIS delivery's inventory
       //  - a new submission without a comment won't wipe the stored one
       //  - managers can still override per-run via store_notes
-      const inventoryComments: Record<string, string> = {};
+      const inventoryComments: Record<string, string> = { ...((run as any)?.store_inventory_comments ?? {}) };
       for (const { store, submission } of storeData) {
         const comment = (submission as any)?.comment;
         if (comment?.trim()) inventoryComments[store] = comment.trim();
@@ -1946,7 +1974,7 @@ export default function DeliveryPage() {
       qc.invalidateQueries({ queryKey: ['delivery-run', targetDate] });
       qc.invalidateQueries({ queryKey: ['weekly-forecasts-today', targetDate] });
       if (missingInventoryStores.length > 0) {
-        setGenerateError(`⚠️ No linked inventory for: ${missingInventoryStores.join(', ')}. Go to Inventory Reports and link the correct reports to this delivery date.`);
+        setGenerateError(`⏳ Waiting for inventory: ${missingInventoryStores.join(', ')}. ${storeData.length ? `${storeData.map(s => s.store).join(' and ')} built and ready to confirm. ` : ''}Once the report is linked on Inventory Reports, open the store's tab and click "Generate".`);
       }
     } catch (err: any) {
       setGenerateError(err.message ?? 'Failed to generate delivery list');
@@ -2058,11 +2086,12 @@ export default function DeliveryPage() {
             {/* Manager: Generate */}
             {viewMode === 'manager' && (
               <button
-                onClick={handleGenerate}
+                onClick={() => handleGenerate()}
                 disabled={generating}
+                title={run ? 'Builds every store that is not confirmed yet — confirmed stores stay as they are' : undefined}
                 className="flex items-center gap-2 bg-[#1B5E20] text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-[#2E7D32] transition-colors disabled:opacity-60 shadow-sm"
               >
-                {generating ? <><RefreshCw size={15} className="animate-spin" /> Generating…</> : <><RefreshCw size={15} /> {run ? 'Regenerate' : 'Generate List'}</>}
+                {generating ? <><RefreshCw size={15} className="animate-spin" /> Generating…</> : <><RefreshCw size={15} /> {run ? 'Generate open stores' : 'Generate List'}</>}
               </button>
             )}
           </div>
@@ -2187,8 +2216,11 @@ export default function DeliveryPage() {
                 </div>
                 <div>
                   <p className="text-xs font-semibold text-red-500 uppercase tracking-wide mb-0.5">Status</p>
-                  <p className="text-base font-bold text-red-700">Delivery NOT confirmed yet</p>
-                  <p className="text-xs text-red-400 mt-0.5">{requiredStores.filter(s => !!storeConfirmedAt(s)).length} of {requiredStores.length} stores confirmed</p>
+                  <p className="text-base font-bold text-red-700">{confirmedCount} of {requiredStores.length} stores confirmed</p>
+                  <p className="text-xs text-red-400 mt-0.5">
+                    {requiredStores.filter(s => !!storeConfirmedAt(s)).length ? `Ready to pack: ${requiredStores.filter(s => !!storeConfirmedAt(s)).join(', ')}` : 'Nothing confirmed to pack yet'}
+                    {waitingStores.length ? ` · waiting for ${waitingStores.join(', ')} inventory` : ''}
+                  </p>
                 </div>
               </div>
             )}
@@ -2322,6 +2354,9 @@ export default function DeliveryPage() {
                             ? <CheckCircle2 size={13} className={isActive ? 'text-[#1B5E20]' : 'text-green-500'} />
                             : <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-amber-400' : 'bg-gray-300'}`} />
                       )}
+                      {isPacker && run && !storeConfirmedAt(store) && !skippedStores.has(store) && !storePackingDone[store] && (
+                        <Lock size={12} className="text-gray-400" />
+                      )}
                       {/* Packer view: green tick when store marked done, else item counts */}
                       {isPacker && packingStarted && (
                         storePackingDone[store]
@@ -2346,11 +2381,11 @@ export default function DeliveryPage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="mb-4 flex items-center gap-3 px-4 py-3 bg-red-50 border border-red-200 rounded-xl">
-                    <AlertCircle size={18} className="text-red-500 flex-shrink-0" />
+                  <div className={`mb-4 flex items-center gap-3 px-4 py-3 rounded-xl border ${waitingStores.length && confirmedCount + waitingStores.length === requiredStores.length ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200'}`}>
+                    <AlertCircle size={18} className={`flex-shrink-0 ${waitingStores.length && confirmedCount + waitingStores.length === requiredStores.length ? 'text-amber-500' : 'text-red-500'}`} />
                     <div className="flex-1">
-                      <span className="text-sm font-bold text-red-700">Delivery NOT confirmed yet</span>
-                      <span className="text-xs text-red-400 ml-2">{requiredStores.filter(s => !!storeConfirmedAt(s)).length} of {requiredStores.length} stores confirmed</span>
+                      <span className="text-sm font-bold text-gray-800">{confirmedCount} of {requiredStores.length} stores confirmed</span>
+                      {waitingStores.length > 0 && <span className="text-xs text-amber-700 ml-2">· waiting for {waitingStores.join(', ')} inventory</span>}
                     </div>
                   </div>
                 )
@@ -2380,6 +2415,26 @@ export default function DeliveryPage() {
                 }
 
                 const confirmedAt = storeConfirmedAt(activeStore);
+                if (!confirmedAt && !lines.some(l => l.location_name === activeStore)) {
+                  const linked = !!liveInventoryTimestamps[activeStore];
+                  return (
+                    <div className="mb-4 flex items-center gap-3 px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl">
+                      <Clock size={16} className="text-amber-500 flex-shrink-0" />
+                      <p className="text-sm text-amber-800 flex-1">
+                        {linked
+                          ? <>{activeStore}'s inventory is linked — build its list.</>
+                          : <>Waiting for {activeStore}'s inventory. Link it on Inventory Reports, then build the list here. The other stores can be confirmed meanwhile.</>}
+                      </p>
+                      <button
+                        onClick={() => handleGenerate([activeStore])}
+                        disabled={generating || !linked}
+                        className="flex items-center gap-1.5 bg-[#1B5E20] text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-[#2E7D32] transition-colors disabled:opacity-40 whitespace-nowrap shadow-sm"
+                      >
+                        <RefreshCw size={14} className={generating ? 'animate-spin' : ''} /> Generate {activeStore}
+                      </button>
+                    </div>
+                  );
+                }
                 if (confirmedAt) {
                   return (
                     <div className="mb-4 flex items-center gap-3 px-4 py-3 bg-green-50 border border-green-200 rounded-xl">
@@ -2417,6 +2472,14 @@ export default function DeliveryPage() {
                       Review the {activeStore} packing quantities, then confirm the list.
                     </p>
                     <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => handleGenerate([activeStore])}
+                        disabled={generating}
+                        className="text-xs text-gray-400 hover:text-gray-600 underline whitespace-nowrap"
+                        title="Rebuild only this store from its linked inventory"
+                      >
+                        {generating ? '…' : `Rebuild ${activeStore}`}
+                      </button>
                       {canManage && (
                         <button
                           onClick={() => skipStore(activeStore, true)}
@@ -2627,6 +2690,10 @@ export default function DeliveryPage() {
                           >
                             {undoingPackingStore === store ? 'Undoing…' : 'Undo'}
                           </button>
+                        </div>
+                      ) : !storeConfirmedAt(store) && !skippedStores.has(store) ? (
+                        <div className="mt-4 w-full flex items-center justify-center gap-2 bg-gray-50 border border-gray-200 text-gray-500 py-3 rounded-xl text-sm font-semibold">
+                          <Lock size={14} /> {store}'s list is not confirmed yet — pack the confirmed stores first
                         </div>
                       ) : (
                         <button
