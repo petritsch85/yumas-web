@@ -64,11 +64,31 @@
     });
   }
 
-  /* The shift page reads "05.10.2026 11:33 - 05.10.2026 15:05". */
+  /* The report pages since the redesign: /reports/?period=shift&zCounter=695
+     and /reports/?period=day&date=…, data in "var client_context = {…};". */
+  function clientContext(html) {
+    var m = html.match(/var client_context = (\{[\s\S]*?\n\});/);
+    if (!m) return null;
+    try { return JSON.parse(m[1]); } catch (e) { return null; }
+  }
+  /* "2026-12-08T11:43:36.890000+01:00" → "2026-12-08 11:43", the venue's own time. */
+  function localTime(iso) { return iso ? iso.slice(0, 10) + ' ' + iso.slice(11, 16) : null; }
+
+  /* The shift's opening and closing time. */
   function shiftTimes(z) {
     return fetch('/reports/shift/' + z, { credentials: 'include' }).then(function (r) {
       return r.ok ? r.text() : '';
     }).then(function (html) {
+      /* Since MY orderbird's redesign (December 2026) the report pages carry
+         their data as JSON — start, end, and whether the shift is still open.
+         Without it every shift looked open, and the import stopped at the
+         first one reporting "up to date". */
+      var ctx = clientContext(html);
+      var rep = ctx && ctx.report && ctx.report.report;
+      if (rep && rep.startTime) {
+        return { start: localTime(rep.startTime), end: rep.isOpen ? null : localTime(rep.endTime) };
+      }
+      /* The page before the redesign: "05.10.2026 11:33 - 05.10.2026 15:05". */
       var m = html.match(/(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})\s*-\s*(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})/);
       if (!m) return { start: null, end: null };
       return {
@@ -95,6 +115,17 @@
     return fetch('/reports/day/' + date, { credentials: 'include' }).then(function (r) {
       return r.ok ? r.text() : '';
     }).then(function (html) {
+      /* The redesigned day view: hourly buckets, every category's series in cents. */
+      var ctx = clientContext(html);
+      var chart = ctx && ctx.chart;
+      if (chart && chart.buckets && chart.series) {
+        var cents = 0;
+        chart.buckets.forEach(function (b, i) {
+          var h = Number(b.slice(11, 13));
+          if (h >= from && h < SPLIT_HOUR) chart.series.forEach(function (s) { cents += Number((s.values || [])[i] || 0); });
+        });
+        return Math.round(cents) / 100;
+      }
       var m = html.match(/var dataset = \{[\s\S]*?\};/);
       if (!m) return null;
       var sum = 0, re = /\["(\d{2}):00",\s*"(-?[\d.]+)"\]/g, x;
