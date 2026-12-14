@@ -1781,7 +1781,10 @@ export default function SalesReportsPage() {
       for (let pg = 0; ; pg++) {
         const { data, error } = await supabase.from('bills')
           .select('id,invoice_date,category,net_amount,supplier_name,invoice_number,period_type,period_start,period_end')
-          .gte('invoice_date', COGS_FROM + '-01')
+          /* Also a bill dated earlier whose period runs into the P&L's months —
+             a GEMA licence invoiced in June for June to May. Everything that
+             books by invoice month still skips those before COGS_FROM. */
+          .or(`invoice_date.gte.${COGS_FROM}-01,period_end.gte.${COGS_FROM}-01`)
           .order('invoice_date')
           .range(pg * 1000, (pg + 1) * 1000 - 1);
         if (error) throw new Error(`bills: ${error.message}`);
@@ -1996,7 +1999,7 @@ export default function SalesReportsPage() {
       const booked = String(b.invoice_date ?? '').slice(0, 7);
       const net = Number(b.net_amount ?? 0);
       if (!start || !end || !booked || !net) continue;
-      if (start === end) continue;              // one month: nothing to spread
+      if (start === end && start === booked) continue;   // its own month: nothing to move
 
       /* Every month the period touches, inclusive. */
       const months: string[] = [];
@@ -2006,7 +2009,7 @@ export default function SalesReportsPage() {
         if (key === end || months.length > 120) break;
         if (++mo > 12) { mo = 1; y++; }
       }
-      if (months.length < 2) continue;
+      if (months.length < 2 && start === booked) continue;
 
       const share = net / months.length;
       for (const mo of months) add(mo, share);
@@ -8589,7 +8592,7 @@ export default function SalesReportsPage() {
                 const end   = String(b.period_end ?? '').slice(0, 7);
                 const booked = String(b.invoice_date ?? '').slice(0, 7);
                 const net = Number(b.net_amount ?? 0);
-                if (!start || !end || !booked || !net || start === end) continue;
+                if (!start || !end || !booked || !net || (start === end && start === booked)) continue;
 
                 const months: string[] = [];
                 for (let [y, mo] = start.split('-').map(Number); ; ) {
@@ -8598,7 +8601,7 @@ export default function SalesReportsPage() {
                   if (key === end || months.length > 120) break;
                   if (++mo > 12) { mo = 1; y++; }
                 }
-                if (months.length < 2) continue;
+                if (months.length < 2 && start === booked) continue;
 
                 const who = String(b.supplier_name ?? '—').slice(0, 34);
                 const share = net / months.length;
