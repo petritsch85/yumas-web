@@ -769,6 +769,8 @@ export default function OutgoingBillsPage() {
      deposit, the email address. app/api/extract-summary. ── */
   const [summaryOpen,     setSummaryOpen]     = useState(false);
   const [summaryImages,   setSummaryImages]   = useState<{ base64: string; dataUrl: string }[]>([]);
+  /* The summary pasted as text, instead of (or as well as) screenshots. */
+  const [summaryText,     setSummaryText]     = useState('');
   const [summaryReading,  setSummaryReading]  = useState(false);
   const [summaryNotes,    setSummaryNotes]    = useState<string[]>([]);
   const [summaryEmail,    setSummaryEmail]    = useState('');
@@ -944,12 +946,12 @@ export default function OutgoingBillsPage() {
   };
 
   const readSummary = async () => {
-    if (!summaryImages.length) return;
+    if (!summaryImages.length && !summaryText.trim()) return;
     setSummaryReading(true);
     try {
       const res = await fetch('/api/extract-summary', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: summaryImages.map(i => ({ base64: i.base64, mediaType: 'image/jpeg' })) }),
+        body: JSON.stringify({ text: summaryText, images: summaryImages.map(i => ({ base64: i.base64, mediaType: 'image/jpeg' })) }),
       });
       const json = await res.json().catch(() => ({ error: 'Unreadable answer' }));
       if (!res.ok) throw new Error(json.error ?? 'Reading failed');
@@ -1019,6 +1021,7 @@ export default function OutgoingBillsPage() {
       setSummaryNotes(notes);
       setSummaryOpen(false);
       setSummaryImages([]);
+      setSummaryText('');
       setReceiptSuccess(true);
       setTimeout(() => setReceiptSuccess(false), 4000);
     } catch (err) {
@@ -2713,7 +2716,7 @@ export default function OutgoingBillsPage() {
               />
               <button
                 type="button"
-                onClick={() => { setSummaryImages([]); setSummaryOpen(true); }}
+                onClick={() => { setSummaryImages([]); setSummaryText(''); setSummaryOpen(true); }}
                 disabled={extractingReceipt || extractingOrderbird || summaryReading}
                 className="flex items-center gap-2 px-4 py-2 bg-white text-purple-700 text-sm font-semibold rounded-lg border-2 border-purple-600 hover:bg-purple-50 disabled:opacity-60 transition-colors"
               >
@@ -2740,9 +2743,17 @@ export default function OutgoingBillsPage() {
                   <h3 className="text-base font-bold text-gray-900">Import Summary</h3>
                   <button type="button" onClick={() => setSummaryOpen(false)} disabled={summaryReading} className="text-gray-400 hover:text-gray-700"><X size={18} /></button>
                 </div>
-                <p className="text-sm text-gray-500">Paste the screenshots of the summary with <kbd className="px-1 border rounded">Ctrl</kbd>+<kbd className="px-1 border rounded">V</kbd> (one after another), drop them here, or pick them. All of them are read together as one summary.</p>
-                <div className="flex flex-wrap gap-2 min-h-[96px] border-2 border-dashed border-purple-200 rounded-xl p-3">
-                  {summaryImages.length === 0 && <span className="text-sm text-gray-400 m-auto">No screenshots yet</span>}
+                <p className="text-sm text-gray-500">Paste the summary as <strong>text</strong> into the box below — or paste screenshots with <kbd className="px-1 border rounded">Ctrl</kbd>+<kbd className="px-1 border rounded">V</kbd>, drop them here, or pick them. Everything is read together as one summary.</p>
+                <textarea
+                  value={summaryText}
+                  onChange={e => setSummaryText(e.target.value)}
+                  placeholder={'ABRECHNUNG – …\nRechnungsempfänger: …\nPositionen (netto): …'}
+                  rows={8}
+                  autoFocus
+                  className="w-full border border-purple-200 rounded-xl p-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-purple-200"
+                />
+                <div className="flex flex-wrap gap-2 min-h-[56px] border-2 border-dashed border-purple-200 rounded-xl p-3">
+                  {summaryImages.length === 0 && <span className="text-sm text-gray-400 m-auto">Screenshots (optional)</span>}
                   {summaryImages.map((im, i) => (
                     <div key={i} className="relative">
                       <img src={im.dataUrl} alt={`Screenshot ${i + 1}`} className="h-24 rounded border border-gray-200" />
@@ -2755,7 +2766,7 @@ export default function OutgoingBillsPage() {
                   <button type="button" onClick={() => summaryInputRef.current?.click()} className="text-sm font-semibold text-purple-700 hover:underline">Choose files…</button>
                   <input ref={summaryInputRef} type="file" accept="image/*" multiple className="hidden"
                     onChange={e => { void addSummaryFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-                  <button type="button" onClick={readSummary} disabled={!summaryImages.length || summaryReading}
+                  <button type="button" onClick={readSummary} disabled={(!summaryImages.length && !summaryText.trim()) || summaryReading}
                     className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white text-sm font-semibold rounded-lg hover:bg-purple-700 disabled:opacity-50">
                     {summaryReading ? <><Loader2 size={14} className="animate-spin" /> Reading…</> : <>Read and fill in</>}
                   </button>

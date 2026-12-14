@@ -14,7 +14,7 @@ const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const SYSTEM_PROMPT = `You read billing summaries for Yumas GmbH, a Mexican restaurant group in Frankfurt (stores: Westend, Eschborn, Taunus / Bahnhofsviertel).
 
-You receive one or more screenshots that together make ONE summary of an invoice to be written. Read them in order as one text (a later image may repeat lines of an earlier one — do not count a repeated line twice).
+You receive the summary as pasted text, or as one or more screenshots that together make ONE summary of an invoice to be written. Read them in order as one text (a later image may repeat lines of an earlier one — do not count a repeated line twice).
 
 Return ONLY valid JSON, no markdown:
 {
@@ -67,9 +67,11 @@ const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
 export async function POST(req: NextRequest) {
   try {
-    const { images } = await req.json() as { images?: { base64: string; mediaType?: string }[] };
-    if (!images?.length) return NextResponse.json({ error: 'No images provided' }, { status: 400 });
+    const { images = [], text: pasted } = await req.json() as { images?: { base64: string; mediaType?: string }[]; text?: string };
+    if (!images.length && !pasted?.trim()) return NextResponse.json({ error: 'No text or images provided' }, { status: 400 });
     const content: Anthropic.ContentBlockParam[] = [];
+    /* Pasted text needs no reading of pictures: it is taken as it stands. */
+    if (pasted?.trim()) content.push({ type: 'text', text: `The summary as text:\n\n${pasted.trim().slice(0, 20000)}` });
     images.slice(0, 6).forEach((im, i) => {
       const mt = (im.mediaType ?? 'image/jpeg').toLowerCase().replace('image/jpg', 'image/jpeg');
       if (!ALLOWED.has(mt)) return;
