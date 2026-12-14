@@ -1804,10 +1804,28 @@ export default function SalesReportsPage() {
       const key = COGS_CATEGORIES[cat as keyof typeof COGS_CATEGORIES];
       if (!key) continue;
       const monthKey = String(b.invoice_date ?? '').slice(0, 7);
-      if (!monthKey || monthKey < COGS_FROM) continue;
-      const c = (m[monthKey] ??= { food: 0, drinks: 0, packaging: 0, total: 0 });
-      c[key] += Number(b.net_amount ?? 0);
-      c.total += Number(b.net_amount ?? 0);
+      const net = Number(b.net_amount ?? 0);
+      const put = (mk: string, v: number) => {
+        if (!mk || mk < COGS_FROM) return;
+        const c = (m[mk] ??= { food: 0, drinks: 0, packaging: 0, total: 0 });
+        c[key] += v; c.total += v;
+      };
+      /* A cost of goods that belongs to a period rather than a delivery date —
+         METRO's yearly Rückvergütung, paid in January for the year before —
+         is shared equally over the months of that period (agreed 14.12.2026). */
+      const ps = String(b.period_start ?? '').slice(0, 7), pe = String(b.period_end ?? '').slice(0, 7);
+      if (ps && pe && pe >= ps && !(ps === pe && ps === monthKey)) {
+        const months: string[] = [];
+        for (let [y, mo] = ps.split('-').map(Number); ; ) {
+          const k = `${y}-${String(mo).padStart(2, '0')}`;
+          months.push(k);
+          if (k === pe || months.length > 36) break;
+          if (++mo > 12) { mo = 1; y++; }
+        }
+        for (const mk of months) put(mk, net / months.length);
+        continue;
+      }
+      put(monthKey, net);
     }
     return m;
   }, [gmCostBills]);
