@@ -109,6 +109,21 @@ export async function fileBill(
     return null;
   }
 
+  /* The period the bill pays for — a yearly insurance premium, a monthly
+     subscription — so the P&L spreads it over those months rather than
+     booking it all on the invoice date. Same rule as a manual upload. */
+  let periodType = 'single_date', periodStart = invoiceDate, periodEnd = invoiceDate;
+  const bpStart = (extracted.billing_period_start as string | null) ?? null;
+  let bpEnd = (extracted.billing_period_end as string | null) ?? null;
+  if (bpStart && bpEnd && bpEnd > bpStart) {
+    /* "bis 01.01.2028" for a year from 01.01.2027: the period ends the day before. */
+    if (bpEnd.slice(8) === '01' && bpEnd.slice(5) === bpStart.slice(5)) bpEnd = addDaysTo(bpEnd, -1);
+    const sameMonth = bpStart.slice(0, 7) === bpEnd.slice(0, 7);
+    const fullYear = bpStart.slice(5) === '01-01' && bpEnd.slice(5) === '12-31' && bpStart.slice(0, 4) === bpEnd.slice(0, 4);
+    periodType = sameMonth ? 'month' : fullYear ? 'year' : 'custom';
+    periodStart = bpStart; periodEnd = bpEnd;
+  }
+
   const row: Record<string, unknown> = {
     supplier_name:  extracted.supplier_name  ?? 'Unknown',
     invoice_number: extracted.invoice_number ?? null,
@@ -125,9 +140,9 @@ export async function fileBill(
     uploaded_by:    null,
     location_id:    null,
     location_label: null,
-    period_type:    'single_date',
-    period_start:   invoiceDate,
-    period_end:     invoiceDate,
+    period_type:    periodType,
+    period_start:   periodStart,
+    period_end:     periodEnd,
     notes:          skontoUnread ? 'Skonto angeboten, aber nicht gelesen — bitte auf der Rechnung prüfen.' : null,
   };
 
