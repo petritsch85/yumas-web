@@ -95,6 +95,19 @@ type Location = { id: string; name: string };
 const CATERING_KEY = '__catering';
 
 /**
+ * Catering events paid at a store's till rather than invoiced.
+ *
+ * The till books them as that store's sales; they are catering, not the
+ * store's business. Each one is taken out of the store's Z-report in
+ * shift_reports (the comment there says so) and added back here, under the
+ * Catering line, so the group total is unchanged and the store is not
+ * flattered. Net amounts.
+ */
+const TILL_CATERING: { date: string; net: number; note: string }[] = [
+  { date: '2026-12-10', net: 4670.09, note: 'Catering-Event, bezahlt in Eschborn (Bon 9-12820, Visa, 5.141,00 € brutto)' },
+];
+
+/**
  * The first month whose incoming bills are complete enough to cost.
  *
  * Before this the inbox was missing whole runs of supplier invoices — Metro,
@@ -2090,6 +2103,7 @@ export default function SalesReportsPage() {
       const id = idByName.get(String(b.issuing_location ?? '').toLowerCase()) ?? CATERING_KEY;
       add(b.event_date, id, b.shift_type, Number(b.net_total ?? 0));
     }
+    for (const c of TILL_CATERING) add(c.date, CATERING_KEY, 'dinner', c.net);
 
     /* The sales forecast, for days from today on — the same rule as the daily
        sheet, so a month half reported and half forecast adds the two. */
