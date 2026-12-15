@@ -22,7 +22,6 @@ export const CASH_LINES: { key: string; label: string }[] = [
   { key: 'rent',         label: 'Rent' },
   { key: 'utilities',    label: 'Utilities & energy' },
   { key: 'software',     label: 'Software & technology' },
-  { key: 'delivery',     label: 'Delivery platform fees' },
   { key: 'payment_fees', label: 'Payment provider fees' },
   { key: 'cleaning',     label: 'Cleaning & hygiene' },
   { key: 'marketing',    label: 'Marketing' },
@@ -42,7 +41,10 @@ const LINE_OF_BILL_CATEGORY: Record<string, string> = {
   'Food Cost': 'cogs', 'Drinks Cost': 'cogs', 'Packaging': 'cogs',
   'Labour': 'staff', 'Rent': 'rent',
   'Utilities': 'utilities', 'Fuel & Energy': 'utilities', 'Fuel Cost': 'utilities',
-  'Software & Technology': 'software', 'Delivery Platform Fees': 'delivery',
+  'Software & Technology': 'software', 
+  /* No row of its own: Wolt, Lieferando and TGTG keep their fees out of the
+     payout, so next to nothing is ever paid for them. */
+  'Delivery Platform Fees': 'other',
   'Cleaning Services': 'cleaning', 'Marketing': 'marketing',
   'Repairs & Maintenance': 'repairs', 'Other': 'other',
 };
@@ -54,6 +56,11 @@ const LINE_OF_BANK_CATEGORY: Record<string, string> = {
 
 const PAYROLL_PAYEE = /krankenkasse|gesundheitskasse|\baok\b|\bdak\b|barmer|\bbkk\b|\bikk\b|\bhek\b|\bhkk\b|knappsc|rentenversicherung|berufsgenossenschaft|landeswohlfahrtsverband|edenred/i;
 const PAYROLL_WORDING = /\blohn|gehalt|abschlag f(ue|ü)r|vorschuss|finale zahlung|ausgleichsabgabe/i;
+/** Payees with one fixed line, whatever their single bills were filed as. */
+const FIXED_PAYEE: [RegExp, string][] = [[/fleetcor/i, 'other'], [/opentable/i, 'software']];
+/** One of our own invoice numbers ("254-25", "136-26"): a customer paying, not a refund. */
+const OWN_INVOICE = /(^|[^\d-])\d{1,3}\s?-\s?2\d(?![\d-])/;
+const PLATFORM = /wolt|lieferando|takeaway|too good to go|uber|simply|sides/i;
 const CARD_PROVIDER = /\bnexi\b|american\s+express|\bstripe\b/i;
 const REPAIR_PAYEE = /w(ae|ä)rmetechnik|haustechnik|lufttechnik|autohaus|auto handwerk|auto-service/i;
 const TAX_OFFICE = /\bFA\b|finanzamt/i;
@@ -96,7 +103,7 @@ function taxParts(description: string, amount: number): CashPart[] | null {
  * A Krankenkasse can also be a catering customer, so a payment of one of our
  * own invoices never counts.
  */
-export function isStaffRefund(t: CashTx): boolean {
+function isStaffRefund(t: CashTx): boolean {
   if (t.direction !== 'in' || t.outgoing_bill_id) return false;
   const category = String(t.category ?? '');
   if (category === 'C - Personnel') return true;
@@ -135,7 +142,7 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
     return m ? [...m.entries()].sort((a, z) => z[1] - a[1])[0][0] : null;
   };
 
-  return (t: CashTx): CashPart[] => {
+  const parts = (t: CashTx): CashPart[] => {
     const amount = Math.abs(Number(t.amount_cents)) / 100;
     const whole = (line: string): CashPart[] => [{ line, amount }];
     const what = String(t.description ?? ''), who = realPayee(String(t.counterparty ?? ''), what);
@@ -149,6 +156,9 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
        benefit cards are staff cost, as they are in the P&L. */
     if (isStaffRefund(t) || PAYROLL_PAYEE.test(who)) return whole('staff');
 
+    const fixed = FIXED_PAYEE.find(([re]) => re.test(who));
+    if (fixed) return whole(fixed[1]);
+
     const own = linked.get(t.id);
     if (own) {
       const by = new Map<string, number>();
@@ -157,7 +167,12 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
         by.set(line, (by.get(line) ?? 0) + Number(b.gross_amount ?? 0));
       }
       const positive = [...by.entries()].filter(([, v]) => v > 0);
-      if (by.size === 1 || !positive.length) return whole([...by.keys()][0]);
+      if (by.size === 1 || !positive.length) {
+        const line = [...by.keys()][0];
+        /* A supplier's yearly Rückvergütung is filed as "Other"; it lowers what
+           that supplier's goods cost. */
+        return whole(t.direction === 'in' && line === 'other' ? usual(who) ?? line : line);
+      }
       /* One payment for several bills: shared out by what each bill came to. */
       const sum = positive.reduce((s, [, v]) => s + v, 0);
       return positive.map(([line, v]) => ({ line, amount: amount * v / sum }));
@@ -168,4 +183,22 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
     const known = GO_BETWEEN.test(who) ? null : usual(who);
     return whole(known ?? (REPAIR_PAYEE.test(who) ? 'repairs' : undefined) ?? LINE_OF_BANK_CATEGORY[String(t.category)] ?? 'other');
   };
+
+  /**
+   * Money in that takes back a cost — a supplier's refund or Rückvergütung, sick
+   * pay, the sub-tenant's share of the rent — and so belongs on that cost's line.
+   * Either the booking is filed under a cost, or it is loosely filed as
+   * "S - Other" but comes from one of our suppliers and pays no invoice of ours.
+   */
+  const isRefund = (t: CashTx): boolean => {
+    if (t.direction !== 'in' || t.outgoing_bill_id) return false;
+    if (isStaffRefund(t)) return true;
+    const category = String(t.category ?? '');
+    if (category.startsWith('C - ')) return category !== 'C - Financing';
+    const who = String(t.counterparty ?? '');
+    return category === 'S - Other' && !OWN_INVOICE.test(String(t.description ?? ''))
+      && !GO_BETWEEN.test(who) && !CARD_PROVIDER.test(who) && !PLATFORM.test(who) && usual(who) !== null;
+  };
+
+  return { parts, isRefund };
 }

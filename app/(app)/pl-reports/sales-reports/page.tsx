@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CASH_LINES, VAT_LINE, cashLineClassifier, isStaffRefund, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
+import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
@@ -1739,11 +1739,12 @@ export default function SalesReportsPage() {
     },
   });
   /** Splits one outgoing payment over the P&L's cost lines. */
-  const cashParts = useMemo(
+  const cashLines = useMemo(
     () => gmCashBills
       ? cashLineClassifier(gmFinancing as unknown as CashTx[], gmCashBills.bills, gmCashBills.links)
       : null,
     [gmFinancing, gmCashBills]);
+  const cashParts = cashLines?.parts;
   /* The bank's own opening and closing balances, kept with the Kontoauszug,
      plus what PayPal and Amex withheld — fees and loan — which never reach the
      bank and so exist only on their own statements. */
@@ -1910,9 +1911,10 @@ export default function SalesReportsPage() {
         value -= vatPart;
         if (value < 0.005) continue;
       }
-      /* Sick pay coming back from the Krankenkassen lowers the staff costs. */
+      /* Money back on a cost — sick pay, a supplier's refund, the sub-tenant's
+         rent — lowers that cost's line. */
       const sign = isIn ? 1 : -1;
-      if (!isIn || isStaffRefund(t as unknown as CashTx)) {
+      if (!isIn || cashLines?.isRefund(t as unknown as CashTx)) {
         operating[month] = (operating[month] ?? 0) + sign * value;
         for (const p of parts) {
           if (p.line === VAT_LINE) continue;
@@ -1962,7 +1964,7 @@ export default function SalesReportsPage() {
       financing[month] = (financing[month] ?? 0) - v;
     }
     return { sales, otherIncome, operating, financing, lines, vat };
-  }, [gmFinancing, gmWoltCapital, gmBalances, cashParts]);
+  }, [gmFinancing, gmWoltCapital, gmBalances, cashLines, cashParts]);
 
   /**
    * What the payment providers charged, per month.
@@ -8500,7 +8502,7 @@ export default function SalesReportsPage() {
                 const isFin = FINANCING.test(narrative) || t.category === 'C - Financing';
                 const isIn = t.direction === 'in';
                 const where = isFin ? 'financing'
-                  : isStaffRefund(t as unknown as CashTx) ? 'operating'
+                  : cashLines?.isRefund(t as unknown as CashTx) ? 'operating'
                   : isIn ? (String(t.category ?? '').startsWith('S - ') ? 'sales' : 'otherIncome')
                   : 'operating';
                 return (costLine ? where === 'operating' : bucket === 'vat' ? !isFin : where === bucket)
@@ -8551,7 +8553,7 @@ export default function SalesReportsPage() {
               for (const t of hits) {
                 /* What came back stands apart from what was paid, or the
                    Krankenkassen's sick pay would vanish inside their contributions. */
-                const name = (isStaffRefund(t as unknown as CashTx) ? 'Erstattung · ' : '')
+                const name = (cashLines?.isRefund(t as unknown as CashTx) ? 'Erstattung · ' : '')
                   + (String(t.counterparty ?? '—').trim() || '—');
                 const cur = by.get(name.toLowerCase()) ?? { net: 0, bills: 0, name };
                 cur.net += value(t);
@@ -9099,7 +9101,10 @@ export default function SalesReportsPage() {
                       {valueLine('cf-vat', 'VAT paid / refunded', vatSettled, { indent: true, drill: 'cf-vat' })}
                       {drillRows('cf-vat')}
                       {valueLine('cf-sales-net', 'Sales after VAT', salesAfterVat, { bold: true })}
-                      {valueLine('cf-other', 'Other income',    otherIncome,  { indent: true, drill: 'cf-otherIncome' })}
+                      {/* Only while money in has no category yet; everything else
+                          has a place in sales or against its cost. */}
+                      {Object.keys(groupCashflow.otherIncome).length > 0 && valueLine(
+                        'cf-other', 'Other income (uncategorised)', otherIncome, { indent: true, drill: 'cf-otherIncome' })}
                       {drillRows('cf-otherIncome')}
                       {CASH_LINES.flatMap(l => [
                         valueLine('cf-line-' + l.key, l.label, monthOrYear(groupCashflow.lines[l.key] ?? {}),
@@ -9152,7 +9157,8 @@ export default function SalesReportsPage() {
                   category. They are payments including VAT in the month they left the account, so they differ from
                   the P&amp;L, which is net and by invoice month. VAT paid to or refunded by the tax office
                   is not a cost: it adjusts sales. The Lohnsteuer part of the same debit counts to staff costs.
-                  {' '}Sick pay (U1/U2) and contributions refunded by the Krankenkassen are deducted from staff costs.
+                  {' '}Money coming back on a cost is deducted from that cost: sick pay (U1/U2) from staff costs,
+                  supplier refunds from COGS, the sub-tenant&rsquo;s rent from rent.
                   {' '}Every line carries its own sign: money in positive, money out negative, so the
                   movement is simply their sum.
                   {' '}Wolt and PayPal both withhold their lending from the payout, so that money never
