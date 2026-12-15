@@ -265,8 +265,9 @@ const STAFF_PLACEHOLDER: Record<string, number> = {
   '2026-10': 103000,
   '2026-11': 113000,
   /* 2027: the year's expected average, every month — then held between the
-     bounds in STAFF_BAND_2027 against that month's sales. */
-  ...Object.fromEntries(MONTHS_2027.map(m => [m, 107500])),
+     bounds in STAFF_BAND_2027 against that month's sales. Includes the levies
+     and the invoiced staff. */
+  ...Object.fromEntries(MONTHS_2027.map(m => [m, 104650])),
 };
 
 /**
@@ -276,7 +277,11 @@ const STAFF_PLACEHOLDER: Record<string, number> = {
  */
 /* …and never under 100.000 € in any month: there is only so far a team can be
    cut back, which the 50 % cap would overrun in December. */
-const STAFF_BAND_2027 = { floor: 0.45, cap: 0.50, minEur: 100000 };
+/* Lowered by 2,65 % on 15.12.2026, with the 107.500 € average: all four were
+   agreed while the P&L took the journal's control total for the cost. May to
+   October 2026 that was 4.776 € a month too high, less 1.932 € for the levies
+   it left out: 2.844 € net. Before: 45 %, 50 %, 100.000 €. */
+const STAFF_BAND_2027 = { floor: 0.438, cap: 0.487, minEur: 97350 };
 
 /**
  * SG&A figures standing in until the real ones arrive, keyed line|month.
