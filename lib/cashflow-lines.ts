@@ -1,0 +1,145 @@
+/**
+ * Which P&L cost line a payment out of the bank belongs to.
+ *
+ * The cash flow statement shows the same cost lines as the P&L, but a bank
+ * booking carries only a coarse category of its own ("C - Other" holds meat,
+ * repairs and the VAT alike). So the line is decided by the best evidence at
+ * hand, strongest first:
+ *
+ *   1. the tax office's own wording, which names every tax and its amount;
+ *   2. the bill(s) the payment is linked to — the category the P&L books by;
+ *   3. wording or a payee that can only be payroll, or a card provider's fee;
+ *   4. what this payee's bills are otherwise booked as;
+ *   5. the booking's own category.
+ *
+ * Every payment lands somewhere and its parts always add up to it, so the lines
+ * sum to what left the account.
+ */
+
+export const CASH_LINES: { key: string; label: string }[] = [
+  { key: 'cogs',         label: 'COGS' },
+  { key: 'staff',        label: 'Staff costs' },
+  { key: 'rent',         label: 'Rent' },
+  { key: 'utilities',    label: 'Utilities & energy' },
+  { key: 'software',     label: 'Software & technology' },
+  { key: 'delivery',     label: 'Delivery platform fees' },
+  { key: 'payment_fees', label: 'Payment provider fees' },
+  { key: 'cleaning',     label: 'Cleaning & hygiene' },
+  { key: 'marketing',    label: 'Marketing' },
+  { key: 'repairs',      label: 'Repairs & maintenance' },
+  { key: 'other',        label: 'Other operating costs' },
+  /* Not a P&L line: the P&L is net of VAT, the bank is not. */
+  { key: 'vat',          label: 'VAT paid to the tax office' },
+];
+
+const LINE_OF_BILL_CATEGORY: Record<string, string> = {
+  'Food Cost': 'cogs', 'Drinks Cost': 'cogs', 'Packaging': 'cogs',
+  'Labour': 'staff', 'Rent': 'rent',
+  'Utilities': 'utilities', 'Fuel & Energy': 'utilities', 'Fuel Cost': 'utilities',
+  'Software & Technology': 'software', 'Delivery Platform Fees': 'delivery',
+  'Cleaning Services': 'cleaning', 'Marketing': 'marketing',
+  'Repairs & Maintenance': 'repairs', 'Other': 'other',
+};
+
+const LINE_OF_BANK_CATEGORY: Record<string, string> = {
+  'C - Suppliers': 'cogs', 'C - Personnel': 'staff', 'C - Rent': 'rent',
+  'C - Energy': 'utilities', 'C - Software': 'software', 'C - Marketing': 'marketing',
+};
+
+const PAYROLL_PAYEE = /krankenkasse|gesundheitskasse|\baok\b|\bdak\b|barmer|\bbkk\b|\bikk\b|\bhek\b|\bhkk\b|knappsc|rentenversicherung|berufsgenossenschaft|landeswohlfahrtsverband|edenred/i;
+const PAYROLL_WORDING = /\blohn|gehalt|abschlag f(ue|ü)r|vorschuss|finale zahlung|ausgleichsabgabe/i;
+const CARD_PROVIDER = /\bnexi\b|american\s+express|\bstripe\b/i;
+const REPAIR_PAYEE = /w(ae|ä)rmetechnik|haustechnik|lufttechnik|autohaus|auto handwerk|auto-service/i;
+const TAX_OFFICE = /\bFA\b|finanzamt/i;
+/** Payees that only carry other people's sales: their name says nothing about the cost. */
+const GO_BETWEEN = /paypal|amazon|otto payments|klarna|sparkasse/i;
+
+export type CashTx = {
+  id: string; counterparty: string | null; description: string | null;
+  category: string | null; amount_cents: number; direction: string; bill_id: string | null;
+};
+export type CashBill = { id: string; category: string | null; supplier_name: string | null; gross_amount: number | null };
+export type CashLink = { transaction_id: string; bill_id: string };
+export type CashPart = { line: string; amount: number };
+
+/** Who was really paid: PayPal names the seller in the text ("Ihr Einkauf bei deli-vinos.de"). */
+const realPayee = (name: string, description: string) =>
+  /paypal/i.test(name) ? (description.match(/Ihr Einkauf bei\s+(.+)/i)?.[1] ?? name) : name;
+
+/** The first letters of a name: banks cut and space the rest at will. */
+const payeeKey = (name: string | null) =>
+  String(name ?? '').toLowerCase().replace(/[^a-z0-9äöüß]/g, '').slice(0, 12);
+
+const euros = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'));
+
+/** "LOHNST FEB.26 4.745,15EUR UMS.ST JAN.26 12.110,60EUR" → one part per tax, or null if it does not add up. */
+function taxParts(description: string, amount: number): CashPart[] | null {
+  const parts: CashPart[] = [];
+  for (const m of description.matchAll(/(LOHNST|UMS\.ST)\D.*?([\d.]+,\d{2})\s*EUR/g)) {
+    parts.push({ line: m[1] === 'LOHNST' ? 'staff' : 'vat', amount: euros(m[2]) });
+  }
+  const sum = parts.reduce((t, p) => t + p.amount, 0);
+  return parts.length && Math.abs(sum - amount) < 0.005 ? parts : null;
+}
+
+/** Builds the classifier for one set of bookings, bills and links. Amounts come back positive. */
+export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: CashLink[]) {
+  const billById = new Map(bills.map(b => [b.id, b]));
+  const linked = new Map<string, CashBill[]>();
+  const attach = (txId: string, billId: string | null) => {
+    const b = billId ? billById.get(billId) : undefined;
+    if (!b || !LINE_OF_BILL_CATEGORY[String(b.category)]) return;
+    const list = linked.get(txId) ?? [];
+    if (!list.some(x => x.id === b.id)) linked.set(txId, [...list, b]);
+  };
+  for (const l of links) attach(l.transaction_id, l.bill_id);
+  /* A direct link is the whole payment; the link table is only for shared ones. */
+  for (const t of txs) if (t.bill_id && !linked.has(t.id)) attach(t.id, t.bill_id);
+
+  /* What each payee's bills are usually booked as, by value. */
+  const votes = new Map<string, Map<string, number>>();
+  const vote = (name: string | null, b: CashBill) => {
+    const key = payeeKey(name);
+    const line = LINE_OF_BILL_CATEGORY[String(b.category)];
+    if (key.length < 4 || !line || GO_BETWEEN.test(String(name))) return;
+    const m = votes.get(key) ?? new Map<string, number>();
+    m.set(line, (m.get(line) ?? 0) + Math.abs(Number(b.gross_amount ?? 0)));
+    votes.set(key, m);
+  };
+  for (const b of bills) vote(b.supplier_name, b);
+  for (const t of txs) for (const b of linked.get(t.id) ?? []) vote(realPayee(String(t.counterparty ?? ''), String(t.description ?? '')), b);
+  const usual = (name: string | null) => {
+    const m = votes.get(payeeKey(name));
+    return m ? [...m.entries()].sort((a, z) => z[1] - a[1])[0][0] : null;
+  };
+
+  return (t: CashTx): CashPart[] => {
+    const amount = Math.abs(Number(t.amount_cents)) / 100;
+    const whole = (line: string): CashPart[] => [{ line, amount }];
+    const what = String(t.description ?? ''), who = realPayee(String(t.counterparty ?? ''), what);
+
+    if (TAX_OFFICE.test(who)) {
+      const parts = taxParts(what, amount);
+      if (parts) return parts;
+    }
+
+    const own = linked.get(t.id);
+    if (own) {
+      const by = new Map<string, number>();
+      for (const b of own) {
+        const line = LINE_OF_BILL_CATEGORY[String(b.category)];
+        by.set(line, (by.get(line) ?? 0) + Number(b.gross_amount ?? 0));
+      }
+      const positive = [...by.entries()].filter(([, v]) => v > 0);
+      if (by.size === 1 || !positive.length) return whole([...by.keys()][0]);
+      /* One payment for several bills: shared out by what each bill came to. */
+      const sum = positive.reduce((s, [, v]) => s + v, 0);
+      return positive.map(([line, v]) => ({ line, amount: amount * v / sum }));
+    }
+
+    if (PAYROLL_PAYEE.test(who) || PAYROLL_WORDING.test(what)) return whole('staff');
+    if (CARD_PROVIDER.test(who)) return whole('payment_fees');
+    const known = GO_BETWEEN.test(who) ? null : usual(who);
+    return whole(known ?? (REPAIR_PAYEE.test(who) ? 'repairs' : undefined) ?? LINE_OF_BANK_CATEGORY[String(t.category)] ?? 'other');
+  };
+}

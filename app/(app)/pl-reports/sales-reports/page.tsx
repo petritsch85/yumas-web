@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CASH_LINES, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
@@ -1724,8 +1725,25 @@ export default function SalesReportsPage() {
   const { data: gmFinancing = [] } = useQuery({
     queryKey: ['group-monthly', 'financing'], enabled: groupMonthlyOn,
     queryFn: () => fetchAllRows('cashflow_transactions',
-      'date,description,amount_cents,direction,category,counterparty', 'date'),
+      'id,date,description,amount_cents,direction,category,counterparty,bill_id', 'id'),
   });
+  /* The bills behind the payments: they decide which cost line a payment is. */
+  const { data: gmCashBills } = useQuery({
+    queryKey: ['group-monthly', 'cash-bills'], enabled: groupMonthlyOn,
+    queryFn: async () => {
+      const [bills, links] = await Promise.all([
+        fetchAllRows('bills', 'id,category,supplier_name,gross_amount', 'id'),
+        fetchAllRows('transaction_bill_links', 'id,transaction_id,bill_id', 'id'),
+      ]);
+      return { bills: bills as unknown as CashBill[], links: links as unknown as CashLink[] };
+    },
+  });
+  /** Splits one outgoing payment over the P&L's cost lines. */
+  const cashParts = useMemo(
+    () => gmCashBills
+      ? cashLineClassifier(gmFinancing as unknown as CashTx[], gmCashBills.bills, gmCashBills.links)
+      : null,
+    [gmFinancing, gmCashBills]);
   /* The bank's own opening and closing balances, kept with the Kontoauszug,
      plus what PayPal and Amex withheld — fees and loan — which never reach the
      bank and so exist only on their own statements. */
@@ -1858,6 +1876,8 @@ export default function SalesReportsPage() {
     const sales: Record<string, number> = {};
     const otherIncome: Record<string, number> = {};
     const operating: Record<string, number> = {};
+    /* The operating payments again, by P&L cost line: line → month → amount. */
+    const lines: Record<string, Record<string, number>> = {};
     const financing: Record<string, number> = {};
 
     /* Putting money in, taking it out, and what the borrowing costs. */
@@ -1881,7 +1901,14 @@ export default function SalesReportsPage() {
       }
       /* Everything carries its sign: money in positive, money out negative,
          so a column reads as a column and nothing has to be negated by eye. */
-      if (!isIn) { operating[month] = (operating[month] ?? 0) - value; continue; }
+      if (!isIn) {
+        operating[month] = (operating[month] ?? 0) - value;
+        for (const p of cashParts?.(t as unknown as CashTx) ?? []) {
+          const line = (lines[p.line] ??= {});
+          line[month] = (line[month] ?? 0) - p.amount;
+        }
+        continue;
+      }
       const bucket = String(t.category ?? '').startsWith('S - ') ? sales : otherIncome;
       bucket[month] = (bucket[month] ?? 0) + value;
     }
@@ -1922,8 +1949,8 @@ export default function SalesReportsPage() {
       sales[month] = (sales[month] ?? 0) + v;
       financing[month] = (financing[month] ?? 0) - v;
     }
-    return { sales, otherIncome, operating, financing };
-  }, [gmFinancing, gmWoltCapital, gmBalances]);
+    return { sales, otherIncome, operating, financing, lines };
+  }, [gmFinancing, gmWoltCapital, gmBalances, cashParts]);
 
   /**
    * What the payment providers charged, per month.
@@ -8442,6 +8469,11 @@ export default function SalesReportsPage() {
             const cashflowItems = (bucket: string, colKey: string) => {
               const prefix = colKey.startsWith('FY') ? colKey.slice(2) + '-' : colKey;
               const FINANCING = /darl\.-leistung|zinsr[üu]ckzahlung|gesellschafterdarlehen|darlehen vom/i;
+              /* One cost line: the operating payments that belong to it. */
+              const costLine = bucket.startsWith('line-') ? bucket.slice(5) : null;
+              const share = (t: Record<string, unknown>) =>
+                (cashParts?.(t as unknown as CashTx) ?? [])
+                  .filter(p => p.line === costLine).reduce((s, p) => s + p.amount, 0);
               const hits = (gmFinancing as Record<string, unknown>[]).filter(t => {
                 if (!String(t.date ?? '').startsWith(prefix)) return false;
                 const narrative = `${t.counterparty ?? ''} ${t.description ?? ''}`;
@@ -8450,12 +8482,13 @@ export default function SalesReportsPage() {
                 const where = isFin ? 'financing'
                   : isIn ? (String(t.category ?? '').startsWith('S - ') ? 'sales' : 'otherIncome')
                   : 'operating';
-                return where === bucket;
+                return costLine ? where === 'operating' && share(t) !== 0 : where === bucket;
               });
 
               /* Signed like the line above: out negative, in positive. */
               const value = (t: Record<string, unknown>) =>
-                (t.direction === 'in' ? 1 : -1) * Math.abs(Number(t.amount_cents ?? 0)) / 100;
+                costLine ? -share(t)
+                  : (t.direction === 'in' ? 1 : -1) * Math.abs(Number(t.amount_cents ?? 0)) / 100;
 
               /* The Wolt lending is in these two lines but never in the bank,
                  so it has no booking to list. Without a row of its own the
@@ -8667,7 +8700,7 @@ export default function SalesReportsPage() {
                 )];
               }
               return rows.map((r, i) => (
-                <tr key={part + '-drill-' + r.name} style={{ backgroundColor: '#f8fafc' }}>
+                <tr key={part + '-drill-' + i + r.name} style={{ backgroundColor: '#f8fafc' }}>
                   <td className="sticky left-0 z-10 px-4 py-1 pl-12 text-[11px] text-gray-500 border-r border-gray-100 truncate"
                     style={{ backgroundColor: '#f8fafc', maxWidth: LABEL_W }}
                     title={r.name + ' · ' + r.bills + ' bill' + (r.bills === 1 ? '' : 's')}>
@@ -9040,7 +9073,12 @@ export default function SalesReportsPage() {
                       {drillRows('cf-sales')}
                       {valueLine('cf-other', 'Other income',    otherIncome,  { indent: true, drill: 'cf-otherIncome' })}
                       {drillRows('cf-otherIncome')}
-                      {valueLine('cf-op',    'Operating costs', operatingOut, { indent: true, drill: 'cf-operating' })}
+                      {CASH_LINES.flatMap(l => [
+                        valueLine('cf-line-' + l.key, l.label, monthOrYear(groupCashflow.lines[l.key] ?? {}),
+                          { indent: true, drill: 'cf-line-' + l.key }),
+                        ...drillRows('cf-line-' + l.key),
+                      ])}
+                      {valueLine('cf-op',    'Total operating costs', operatingOut, { bold: true, drill: 'cf-operating' })}
                       {drillRows('cf-operating')}
                       {valueLine('cf-fin',   'Financing',       financingOut, { indent: true, drill: 'cf-financing' })}
                       {drillRows('cf-financing')}
@@ -9078,9 +9116,14 @@ export default function SalesReportsPage() {
                   went, not what was earned. It opens and closes on the bank&rsquo;s own balances, read off the
                   Kontoauszug, so that the ledger and the bank can disagree and be seen to; a closing balance
                   derived from the same movements would always tie and prove nothing. Every booking falls in
-                  exactly one of the four lines, which is why they reach the closing balance exactly —
+                  exactly one of the lines, which is why they reach the closing balance exactly —
                   September does, to the cent. &ldquo;Other&rdquo; is the residual and stays empty unless the
                   two disagree.
+                  {' '}Operating costs are split into the P&amp;L&rsquo;s own cost lines: by the bill a payment is
+                  linked to, else by what that payee&rsquo;s bills are usually booked as, else by the booking&rsquo;s
+                  category. They are payments including VAT in the month they left the account, so they differ from
+                  the P&amp;L, which is net and by invoice month. VAT paid to the tax office has no line in the
+                  P&amp;L and is shown on its own; the Lohnsteuer part of the same debit counts to staff costs.
                   {' '}Every line carries its own sign: money in positive, money out negative, so the
                   movement is simply their sum.
                   {' '}Wolt and PayPal both withhold their lending from the payout, so that money never
