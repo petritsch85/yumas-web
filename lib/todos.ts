@@ -96,6 +96,27 @@ export async function addTodo(userId: string, list: TodoList, section: string, t
   return write(userId, todoFolder(list, section), text);
 }
 
+/**
+ * The new text goes into a new file under the same time, so the to-do keeps its
+ * place and no cached copy of the old text can come back. The old file moves to
+ * <user>/edited/; if it is gone (done in another tab), the edit is undone.
+ */
+export async function editTodo(userId: string, list: TodoList, section: string, id: string, text: string): Promise<Todo> {
+  if (!ID.test(id)) throw new TodoError('Unknown to-do.');
+  if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
+  const folder = todoFolder(list, section);
+  const next = `${id.split('_')[0]}_${randomUUID()}`;
+  const path = `${userId}/${folder}/${next}.json`;
+  const { error } = await bucket().upload(path, Buffer.from(JSON.stringify({ text })), { contentType: 'application/json' });
+  if (error) throw new Error(error.message);
+  const { error: moved } = await bucket().move(`${userId}/${folder}/${id}.json`, `${userId}/edited/${folder}_${id}.json`);
+  if (moved) {
+    await bucket().remove([path]);
+    throw new TodoError('This to-do could not be changed. Please reload the page.');
+  }
+  return { id: next, text };
+}
+
 export async function finishTodo(userId: string, list: TodoList, section: string, id: string): Promise<void> {
   if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
   await retire(userId, todoFolder(list, section), id);

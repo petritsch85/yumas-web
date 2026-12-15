@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Check, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 
 type Todo = { id: string; text: string };
 type Section = { id: string; name: string; todos: Todo[] };
@@ -21,7 +21,7 @@ const INPUT = 'min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py
 const PRIMARY = 'flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1B5E20] hover:bg-[#164a1a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
 const SECONDARY = 'flex shrink-0 items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-semibold text-gray-700 hover:border-[#2E7D32] hover:text-[#1B5E20] disabled:opacity-50';
 
-async function call(method: 'GET' | 'POST' | 'DELETE', body?: object) {
+async function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: object) {
   const res = await fetch('/api/todos', {
     method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body),
   });
@@ -132,6 +132,11 @@ function Tile({ list, section }: { list: ListKey; section: Section }) {
     setSaving(false);
   }
 
+  async function edit(todo: Todo, next: string) {
+    const changed = await call('PATCH', { list, section: section.id, id: todo.id, text: next }) as Todo;
+    await changeTodos(todos => todos.map(t => (t.id === todo.id ? changed : t)));
+  }
+
   async function done(todo: Todo) {
     if (!window.confirm(`Mark as done?\n\n${todo.text}`)) return;
     setBusy(todo.id); setError(null);
@@ -178,15 +183,66 @@ function Tile({ list, section }: { list: ListKey; section: Section }) {
       {section.todos.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
       <ul className="divide-y divide-gray-100">
         {section.todos.map(todo => (
-          <li key={todo.id} className="flex items-start gap-3 py-2">
-            <span aria-hidden className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#2E7D32]" />
-            <span className="min-w-0 flex-1 break-words text-sm text-gray-900">{todo.text}</span>
-            <button onClick={() => done(todo)} disabled={busy === todo.id} className={SECONDARY}>
-              {busy === todo.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}Done
-            </button>
-          </li>
+          <Row key={todo.id} todo={todo} busy={busy === todo.id} onEdit={edit} onDone={done} />
         ))}
       </ul>
     </section>
+  );
+}
+
+function Row({ todo, busy, onEdit, onDone }: {
+  todo: Todo; busy: boolean; onEdit: (todo: Todo, text: string) => Promise<void>; onDone: (todo: Todo) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null); // null = not editing
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const close = () => { setDraft(null); setError(null); };
+
+  async function save() {
+    const text = (draft ?? '').trim();
+    if (!text || saving) return;
+    if (text === todo.text) return close();
+    setSaving(true); setError(null);
+    try { await onEdit(todo, text); close(); }
+    catch (err) { setError((err as Error).message); }
+    setSaving(false);
+  }
+
+  if (draft !== null) {
+    return (
+      <li className="py-2">
+        <div className="flex items-start gap-2">
+          <textarea autoFocus value={draft} onChange={e => setDraft(e.target.value)} maxLength={1000}
+            rows={Math.min(6, Math.ceil(draft.length / 60) || 1)} disabled={saving} aria-label="Edit to do"
+            onFocus={e => e.target.setSelectionRange(e.target.value.length, e.target.value.length)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); save(); }
+              if (e.key === 'Escape' && !saving) close();
+            }}
+            className={`${INPUT} resize-none`} />
+          <button onClick={save} disabled={saving || !draft.trim()} className={PRIMARY}>
+            {saving && <Loader2 size={14} className="animate-spin" />}Save
+          </button>
+          <button onClick={close} disabled={saving} className="shrink-0 px-1 py-2 text-sm text-gray-500 hover:text-gray-800">Cancel</button>
+        </div>
+        {error && <p className="mt-1 text-sm text-red-700">{error}</p>}
+      </li>
+    );
+  }
+
+  return (
+    <li className="flex items-start gap-3 py-2">
+      <span aria-hidden className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#2E7D32]" />
+      <span className="min-w-0 flex-1 break-words text-sm text-gray-900">{todo.text}</span>
+      <div className="flex shrink-0 gap-2">
+        <button onClick={() => setDraft(todo.text)} disabled={busy} className={SECONDARY}>
+          <Pencil size={12} />Edit
+        </button>
+        <button onClick={() => onDone(todo)} disabled={busy} className={SECONDARY}>
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}Done
+        </button>
+      </div>
+    </li>
   );
 }
