@@ -1721,16 +1721,19 @@ export default function SalesReportsPage() {
     queryKey: ['group-monthly', 'wolt-capital'], enabled: groupMonthlyOn,
     queryFn: () => fetchAllRows('wolt_periods', 'invoice_date,wolt_capital', 'invoice_date'),
   });
+  /* Bookings, their bills and the bank's balances are read afresh on every visit
+     (staleTime 0): a Kontoauszug filed minutes ago left its month empty here,
+     with the whole movement under "unexplained". */
   /* Every booking, for the cash flow statement: which bucket a line falls in
      is decided from its category and narrative. */
   const { data: gmFinancing = [] } = useQuery({
-    queryKey: ['group-monthly', 'financing'], enabled: groupMonthlyOn,
+    queryKey: ['group-monthly', 'financing'], enabled: groupMonthlyOn, staleTime: 0,
     queryFn: () => fetchAllRows('cashflow_transactions',
       'id,date,description,amount_cents,direction,category,counterparty,bill_id,outgoing_bill_id', 'id'),
   });
   /* The bills behind the payments: they decide which cost line a payment is. */
   const { data: gmCashBills } = useQuery({
-    queryKey: ['group-monthly', 'cash-bills'], enabled: groupMonthlyOn,
+    queryKey: ['group-monthly', 'cash-bills'], enabled: groupMonthlyOn, staleTime: 0,
     queryFn: async () => {
       const [bills, links] = await Promise.all([
         fetchAllRows('bills', 'id,category,supplier_name,gross_amount', 'id'),
@@ -1750,7 +1753,7 @@ export default function SalesReportsPage() {
      plus what PayPal and Amex withheld — fees and loan — which never reach the
      bank and so exist only on their own statements. */
   const { data: gmBalances = [] } = useQuery({
-    queryKey: ['group-monthly', 'balances'], enabled: groupMonthlyOn,
+    queryKey: ['group-monthly', 'balances'], enabled: groupMonthlyOn, staleTime: 0,
     queryFn: async () => {
       const kinds = ['kontoauszug', 'paypal', 'amex', 'stripe', 'pluxee'];
       const read = (cols: string) =>

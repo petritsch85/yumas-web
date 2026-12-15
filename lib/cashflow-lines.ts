@@ -88,12 +88,20 @@ const euros = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'));
 
 /** "LOHNST FEB.26 4.745,15EUR UMS.ST JAN.26 12.110,60EUR" → one part per tax, or null if it does not add up. */
 function taxParts(description: string, amount: number): CashPart[] | null {
-  const parts: CashPart[] = [];
-  for (const m of description.matchAll(/(LOHNST|UMS\.ST)\D.*?([\d.]+,\d{2})\s*EUR/g)) {
-    parts.push({ line: m[1] === 'LOHNST' ? 'staff' : VAT_LINE, amount: euros(m[2]) });
+  /* The bank's PDF breaks long lines anywhere, also inside an amount ("SEP.26 9 46,65"),
+     so a second reading allows spaces there. Either counts only if it adds up. */
+  for (const re of [
+    /(LOHNST|UMS\.ST)\D.*?([\d.]+,\d{2})\s*EUR/g,
+    /(LOHNST|UMS\.ST)\s*[A-ZÄ]+[.\s]*\d{2}\s+([\d.\s]+,\s?\d\s?\d)/g,
+  ]) {
+    const parts: CashPart[] = [];
+    for (const m of description.matchAll(re)) {
+      parts.push({ line: m[1] === 'LOHNST' ? 'staff' : VAT_LINE, amount: euros(m[2].replace(/\s/g, '')) });
+    }
+    const sum = parts.reduce((t, p) => t + p.amount, 0);
+    if (parts.length && Math.abs(sum - amount) < 0.005) return parts;
   }
-  const sum = parts.reduce((t, p) => t + p.amount, 0);
-  return parts.length && Math.abs(sum - amount) < 0.005 ? parts : null;
+  return null;
 }
 
 /**
