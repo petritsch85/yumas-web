@@ -235,11 +235,11 @@ const STAFF_CATEGORY = 'Labour';
 const STAFF_LEVIES: { name: string; from: string; monthly: number }[] = [
   /* The Vorschuss is debited every two months: 1.663,06 € to March, 2.004,56 €
      since. May's 3.925,22 € also carried the remainder for 2025. */
-  { name: 'Berufsgenossenschaft — Vorschuss, je Monat',  from: '2026-01', monthly: 1663.06 / 2 },
-  { name: 'Berufsgenossenschaft — Vorschuss, je Monat',  from: '2026-05', monthly: 2004.56 / 2 },
+  { name: 'Berufsgenossenschaft',   from: '2026-01', monthly: 1663.06 / 2 },
+  { name: 'Berufsgenossenschaft',   from: '2026-05', monthly: 2004.56 / 2 },
   /* Paid once a year for the year before. Estimate for 2026: what 2025 cost,
      11.160 € (paid 08.05.2026). Update when the 2026 notice arrives. */
-  { name: 'Ausgleichsabgabe — Schätzung nach 2025, 1/12', from: '2026-01', monthly: 11160 / 12 },
+  { name: 'Ausgleichsabgabe (ca.)', from: '2026-01', monthly: 11160 / 12 },
 ];
 const staffLeviesFor = (month: string): { name: string; net: number }[] => {
   const by = new Map<string, number>();
@@ -8670,8 +8670,8 @@ export default function SalesReportsPage() {
               const rows = cogsSuppliers('staff', colKey);
               const entered = staffPlaceholder(colKey);
               const label = payrollTyped(colKey)
-                ? 'Lohn, Krankenkassen, Lohnsteuer — Platzhalter'
-                : 'Lohn, SV, Lohnsteuer — laut FiBu-Journal, abzgl. Erstattungen';
+                ? 'Lohn + SV (Platzhalter)'
+                : 'Lohn + SV (FiBu-Journal)';
               return (entered === null
                 ? rows
                 : [{ name: label, net: entered, bills: 0 }, ...staffLevies(colKey).map(l => ({ ...l, bills: 0 })), ...rows]
