@@ -145,7 +145,9 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
       if (parts) return parts;
     }
 
-    if (isStaffRefund(t)) return whole('staff');
+    /* Before the bill: some Edenred invoices are filed as "Other", but the
+       benefit cards are staff cost, as they are in the P&L. */
+    if (isStaffRefund(t) || PAYROLL_PAYEE.test(who)) return whole('staff');
 
     const own = linked.get(t.id);
     if (own) {
@@ -161,7 +163,7 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
       return positive.map(([line, v]) => ({ line, amount: amount * v / sum }));
     }
 
-    if (PAYROLL_PAYEE.test(who) || PAYROLL_WORDING.test(what)) return whole('staff');
+    if (PAYROLL_WORDING.test(what)) return whole('staff');
     if (CARD_PROVIDER.test(who)) return whole('payment_fees');
     const known = GO_BETWEEN.test(who) ? null : usual(who);
     return whole(known ?? (REPAIR_PAYEE.test(who) ? 'repairs' : undefined) ?? LINE_OF_BANK_CATEGORY[String(t.category)] ?? 'other');
