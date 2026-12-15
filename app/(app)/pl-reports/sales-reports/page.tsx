@@ -225,6 +225,31 @@ const STAFF_FROM_BILLS = false;
 const STAFF_CATEGORY = 'Labour';
 
 /**
+ * Levies on the payroll that are in no FiBu-Journal and arrive as no bill, by
+ * the month they are for (agreed 15.12.2026). `from` is the first month a rate
+ * applies to; the next entry of the same name replaces it.
+ *
+ * Added only to months with a journal filed: a typed or forecast staff cost is
+ * a statement about the whole figure.
+ */
+const STAFF_LEVIES: { name: string; from: string; monthly: number }[] = [
+  /* The Vorschuss is debited every two months: 1.663,06 € to March, 2.004,56 €
+     since. May's 3.925,22 € also carried the remainder for 2025. */
+  { name: 'Berufsgenossenschaft — Vorschuss, je Monat',  from: '2026-01', monthly: 1663.06 / 2 },
+  { name: 'Berufsgenossenschaft — Vorschuss, je Monat',  from: '2026-05', monthly: 2004.56 / 2 },
+  /* Paid once a year for the year before. Estimate for 2026: what 2025 cost,
+     11.160 € (paid 08.05.2026). Update when the 2026 notice arrives. */
+  { name: 'Ausgleichsabgabe — Schätzung nach 2025, 1/12', from: '2026-01', monthly: 11160 / 12 },
+];
+const staffLeviesFor = (month: string): { name: string; net: number }[] => {
+  const by = new Map<string, number>();
+  for (const l of STAFF_LEVIES) if (month >= l.from) by.set(l.name, l.monthly);
+  return [...by].map(([name, net]) => ({ name, net }));
+};
+/** Counted from STAFF_LEVIES; a notice filed as a bill must not count again. */
+const LEVY_PAYEE = /berufsgenossenschaft|\bBGN\b|landeswohlfahrtsverband|integrationsamt/i;
+
+/**
  * Staff cost standing in until the payroll is wired in.
  *
  * Shown in red, the colour this house uses for a figure somebody put in and
@@ -1664,7 +1689,7 @@ export default function SalesReportsPage() {
    * An Edenred invoice is two things on one page: the fees for loading the
    * cards (Aufladegebühr, Einrichtungsgebühr — 19 % VAT) and the benefit
    * itself, the Sachbezug (0 %). The Sachbezug is booked through the payroll
-   * and is inside the FiBu-Journal's total, so counting the whole invoice
+   * and is inside the FiBu-Journal's cost, so counting the whole invoice
    * counted it twice. Only the fees belong on the bill side.
    *
    * Taken from the bill's own line items, by the Sachbezug lines, and
@@ -1691,7 +1716,7 @@ export default function SalesReportsPage() {
     (b: Record<string, unknown>) => PL_NET_OVERRIDE[String(b.id)] ?? Number(b.net_amount ?? 0) - (inPayroll.get(String(b.id)) ?? 0),
     [inPayroll]);
 
-  /* The payroll's reconciled monthly figure, from the FiBu-Journal. Read via
+  /* What the payroll cost per month, from the FiBu-Journal. Read via
      the server route: the table is closed to the browser client. */
   const { data: gmPayrollRows = [] } = useQuery({
     queryKey: ['group-monthly', 'payroll'], enabled: groupMonthlyOn,
@@ -1815,7 +1840,7 @@ export default function SalesReportsPage() {
         out.push(...(data as unknown as Record<string, unknown>[]));
         if (data.length < 1000) break;
       }
-      return out;
+      return out.filter(b => !LEVY_PAYEE.test(String(b.supplier_name ?? '')));
     },
   });
 
@@ -8641,10 +8666,10 @@ export default function SalesReportsPage() {
               const entered = staffPlaceholder(colKey);
               const label = payrollTyped(colKey)
                 ? 'Lohn, Krankenkassen, Lohnsteuer — Platzhalter'
-                : 'Lohn, SV, Lohnsteuer — laut FiBu-Journal (Konto 3790)';
+                : 'Lohn, SV, Lohnsteuer — laut FiBu-Journal, abzgl. Erstattungen';
               return (entered === null
                 ? rows
-                : [{ name: label, net: entered, bills: 0 }, ...rows]
+                : [{ name: label, net: entered, bills: 0 }, ...staffLevies(colKey).map(l => ({ ...l, bills: 0 })), ...rows]
               ).sort((a, z) => z.net - a.net);
             };
 
@@ -8857,6 +8882,16 @@ export default function SalesReportsPage() {
             const payrollTyped = (colKey: string) =>
               payrollMonths(colKey).some(m => payrollMonth(m)?.filed === false);
 
+            /** The levies of the column's months that have a journal, one row each. */
+            const staffLevies = (colKey: string) => {
+              const by = new Map<string, number>();
+              for (const m of payrollMonths(colKey)) {
+                if (!payrollMonth(m)?.filed) continue;
+                for (const l of staffLeviesFor(m)) by.set(l.name, (by.get(l.name) ?? 0) + l.net);
+              }
+              return [...by].map(([name, net]) => ({ name, net }));
+            };
+
             /** What the invoiced part of staff costs came to for a column. */
             const staffFromBills = (colKey: string): number | null => {
               if (!colKey.startsWith('FY')) {
@@ -8880,7 +8915,7 @@ export default function SalesReportsPage() {
               const entered = staffPlaceholder(colKey);
               const billed = staffFromBills(colKey);
               if (entered === null && billed === null) return null;
-              return (entered ?? 0) + (billed ?? 0);
+              return (entered ?? 0) + (billed ?? 0) + staffLevies(colKey).reduce((s, l) => s + l.net, 0);
             };
             /** Red while any payroll behind it is still a figure somebody typed. */
             const staffIsAssumed = (colKey: string) => payrollTyped(colKey);

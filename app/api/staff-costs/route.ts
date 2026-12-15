@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
-import { parseFibuJournal, FibuParseError } from '@/lib/fibu-journal';
+import { parseFibuJournal, FibuParseError, type JournalText } from '@/lib/fibu-journal';
 
 export const runtime = 'nodejs';
 
@@ -20,7 +20,7 @@ export async function GET() {
 }
 
 /**
- * Upload a FiBu-Journal: read the month and its total, keep the PDF.
+ * Upload a FiBu-Journal: read the month and what it cost, keep the PDF.
  *
  * The figure is checked before anything is written. A journal that cannot be
  * read, or whose clearing account does not reconcile, is refused with the
@@ -39,7 +39,14 @@ export async function POST(req: NextRequest) {
        then stored an empty file — all ten journals up to 10/2026 were 0 bytes. */
     const pdf = await getDocumentProxy(bytes.slice());
     const { text } = await extractText(pdf, { mergePages: true });
-    journal = parseFibuJournal(String(text), file.name);
+    const items: JournalText[] = [];
+    for (let page = 1; page <= pdf.numPages; page++) {
+      const content = await (await pdf.getPage(page)).getTextContent();
+      for (const i of content.items) {
+        if ('str' in i) items.push({ page, x: i.transform[4], y: i.transform[5], s: i.str });
+      }
+    }
+    journal = parseFibuJournal(String(text), items, file.name);
   } catch (e) {
     const msg = e instanceof FibuParseError ? e.message : 'Das PDF konnte nicht gelesen werden.';
     return NextResponse.json({ error: msg }, { status: 422 });
@@ -56,8 +63,9 @@ export async function POST(req: NextRequest) {
 
   const { error } = await admin.from('staff_costs').upsert({
     month: journal.month,
-    total: journal.total,
-    total_haben: journal.totalHaben,
+    total: journal.cost,
+    /* The control total of account 3790, which proves the lines were all read. */
+    total_haben: journal.controlTotal,
     filename: file.name,
     file_path: path,
     uploaded_at: new Date().toISOString(),
@@ -67,5 +75,5 @@ export async function POST(req: NextRequest) {
   if (old?.file_path && old.file_path !== path) {
     await admin.storage.from('cashflow-files').remove([old.file_path]).catch(() => {});
   }
-  return NextResponse.json({ ok: true, month: journal.month, total: journal.total, replaced: !!old });
+  return NextResponse.json({ ok: true, month: journal.month, total: journal.cost, replaced: !!old });
 }

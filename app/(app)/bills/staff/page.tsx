@@ -6,7 +6,7 @@
  * Wages, the Krankenkassen and the Lohnsteuer leave the bank as dozens of
  * transfers with no invoice behind any of them, so until a journal is filed
  * the P&L carries a typed placeholder for the month. Uploading the journal
- * replaces it with the payroll's own reconciled figure.
+ * replaces it with what the payroll cost, added up from the journal's lines.
  */
 
 import React, { useRef, useState } from 'react';
@@ -74,8 +74,8 @@ export default function StaffCostsPage() {
         </button>
       </div>
       <p className="text-sm text-gray-500 mb-5">
-        Monatliche Personalkosten aus dem FiBu-Journal (Sage HR) — Abstimmung des Lohnverrechnungskontos 3790.
-        Ersetzt den Platzhalter in der GuV.
+        Monatliche Personalkosten aus dem FiBu-Journal (Sage HR): alle Kostenzeilen abzüglich der Erstattungen der
+        Krankenkassen, ohne Pkw-Sachbezug. Ersetzt den Platzhalter in der GuV.
       </p>
 
       {error && (
@@ -116,6 +116,9 @@ export default function StaffCostsPage() {
                   <span className="inline-flex items-center gap-1 text-green-700 font-semibold">
                     <Check size={12} /> Soll = Haben
                   </span>
+                  {r.total_haben !== null && (
+                    <span className="block text-[11px] text-gray-400 tabular-nums">Konto 3790: {eur(Number(r.total_haben))}</span>
+                  )}
                 </td>
                 <td className="px-4 py-2.5 text-[11px] text-gray-500 truncate max-w-[260px]">
                   {r.filename}
