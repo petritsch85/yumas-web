@@ -4,44 +4,99 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 /**
  * The To Do page's lists, one set per login.
  *
- * Each to-do is a small file of its own in a private bucket that only the
- * server can open: <user>/<list>/<time>_<id>.json. One file each, so adding in
- * two tabs at once loses nothing. "Done" moves the file to <user>/done/ rather
- * than deleting it, so a mistaken click can be undone by hand.
+ * Two lists (D1, Private), each made of sections: "General", which is always
+ * there, and any the user adds. Everything is a small file of its own in a
+ * private bucket that only the server can open, so adding in two tabs at once
+ * loses nothing:
+ *
+ *   <user>/<list>/<id>.json             a to-do in General
+ *   <user>/<list>-sections/<id>.json    a section, with its name
+ *   <user>/<list>-<section>/<id>.json   a to-do in that section
+ *
+ * "Done" and removing a section move the file to <user>/done/ rather than
+ * deleting it, so a mistaken click can be undone by hand.
  */
 export const TODO_BUCKET = 'todos';
 export const TODO_LISTS = ['d1', 'private'] as const;
 export type TodoList = (typeof TODO_LISTS)[number];
 export type Todo = { id: string; text: string };
+export type TodoSection = { id: string; name: string; todos: Todo[] };
 export const TODO_MAX_LENGTH = 1000;
+export const SECTION_MAX_LENGTH = 60;
+export const GENERAL = 'general';
+
+/** A mistake the user can act on, as against a failure of the storage. */
+export class TodoError extends Error {}
 
 export const isTodoList = (v: unknown): v is TodoList => TODO_LISTS.includes(v as TodoList);
 const ID = /^\d+_[0-9a-f-]{36}$/;
 
 const bucket = () => getSupabaseAdmin().storage.from(TODO_BUCKET);
+const sectionsFolder = (list: TodoList) => `${list}-sections`;
+const todoFolder = (list: TodoList, section: string) => (section === GENERAL ? list : `${list}-${section}`);
 
-export async function readTodos(userId: string, list: TodoList): Promise<Todo[]> {
-  const { data, error } = await bucket().list(`${userId}/${list}`, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
+async function ids(userId: string, folder: string): Promise<string[]> {
+  const { data, error } = await bucket().list(`${userId}/${folder}`, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
   if (error) throw new Error(error.message);
-  const ids = (data ?? []).map(f => f.name.replace(/\.json$/, '')).filter(id => ID.test(id));
-  const todos = await Promise.all(ids.map(async id => {
-    const { data: file, error: e } = await bucket().download(`${userId}/${list}/${id}.json`);
-    if (e || !file) throw new Error(e?.message ?? 'A to-do could not be read.');
-    return { id, text: String(JSON.parse(await file.text()).text ?? '') };
-  }));
-  return todos;
+  return (data ?? []).filter(f => f.name.endsWith('.json')).map(f => f.name.slice(0, -5)).filter(id => ID.test(id));
 }
 
-export async function addTodo(userId: string, list: TodoList, text: string): Promise<Todo> {
+/** The files of one folder, oldest first. */
+async function read(userId: string, folder: string): Promise<{ id: string; text: string }[]> {
+  return Promise.all((await ids(userId, folder)).map(async id => {
+    const { data, error } = await bucket().download(`${userId}/${folder}/${id}.json`);
+    if (error || !data) throw new Error(error?.message ?? 'A to-do could not be read.');
+    return { id, text: String(JSON.parse(await data.text()).text ?? '') };
+  }));
+}
+
+async function write(userId: string, folder: string, text: string): Promise<{ id: string; text: string }> {
   const id = `${Date.now()}_${randomUUID()}`;
-  const { error } = await bucket().upload(`${userId}/${list}/${id}.json`,
+  const { error } = await bucket().upload(`${userId}/${folder}/${id}.json`,
     Buffer.from(JSON.stringify({ text })), { contentType: 'application/json' });
   if (error) throw new Error(error.message);
   return { id, text };
 }
 
-export async function finishTodo(userId: string, list: TodoList, id: string): Promise<void> {
-  if (!ID.test(id)) throw new Error('Unknown to-do.');
-  const { error } = await bucket().move(`${userId}/${list}/${id}.json`, `${userId}/done/${list}_${id}.json`);
+async function retire(userId: string, folder: string, id: string): Promise<void> {
+  if (!ID.test(id)) throw new TodoError('Unknown entry.');
+  const { error } = await bucket().move(`${userId}/${folder}/${id}.json`, `${userId}/done/${folder}_${id}.json`);
   if (error) throw new Error(error.message);
+}
+
+async function requireSection(userId: string, list: TodoList, section: string): Promise<void> {
+  if (section === GENERAL) return;
+  if (!(await ids(userId, sectionsFolder(list))).includes(section)) {
+    throw new TodoError('This section no longer exists. Please reload the page.');
+  }
+}
+
+export async function readSections(userId: string, list: TodoList): Promise<TodoSection[]> {
+  const added = (await read(userId, sectionsFolder(list))).map(s => ({ id: s.id, name: s.text }));
+  return Promise.all([{ id: GENERAL, name: 'General' }, ...added]
+    .map(async s => ({ ...s, todos: await read(userId, todoFolder(list, s.id)) })));
+}
+
+export async function addSection(userId: string, list: TodoList, name: string): Promise<TodoSection> {
+  const { id } = await write(userId, sectionsFolder(list), name);
+  return { id, name, todos: [] };
+}
+
+/** Only an empty section goes: open to-dos must not vanish with it. */
+export async function removeSection(userId: string, list: TodoList, section: string): Promise<void> {
+  if (!ID.test(section)) throw new TodoError('This section cannot be removed.');
+  if ((await ids(userId, todoFolder(list, section))).length) {
+    throw new TodoError('This section still has open to-dos.');
+  }
+  await retire(userId, sectionsFolder(list), section);
+}
+
+export async function addTodo(userId: string, list: TodoList, section: string, text: string): Promise<Todo> {
+  await requireSection(userId, list, section);
+  return write(userId, todoFolder(list, section), text);
+}
+
+export async function finishTodo(userId: string, list: TodoList, section: string, id: string): Promise<void> {
+  if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
+  await retire(userId, todoFolder(list, section), id);
 }

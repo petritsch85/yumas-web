@@ -1,16 +1,25 @@
 'use client';
 
-/** Two personal to-do lists side by side. Each login sees only its own. */
+/**
+ * Two personal to-do lists side by side, each a stack of sections: "General"
+ * first, then whatever projects the user adds. Each login sees only its own.
+ */
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Loader2 } from 'lucide-react';
+import { Check, Loader2, Plus, Trash2 } from 'lucide-react';
 
 type Todo = { id: string; text: string };
-type Lists = { d1: Todo[]; private: Todo[] };
+type Section = { id: string; name: string; todos: Todo[] };
+type Lists = { d1: Section[]; private: Section[] };
 type ListKey = keyof Lists;
 
-const QUERY = ['todos'];
+const QUERY = ['todo-sections'];
+const GENERAL = 'general';
+
+const INPUT = 'min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#2E7D32]';
+const PRIMARY = 'flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1B5E20] hover:bg-[#164a1a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
+const SECONDARY = 'flex shrink-0 items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-semibold text-gray-700 hover:border-[#2E7D32] hover:text-[#1B5E20] disabled:opacity-50';
 
 async function call(method: 'GET' | 'POST' | 'DELETE', body?: object) {
   const res = await fetch('/api/todos', {
@@ -19,6 +28,16 @@ async function call(method: 'GET' | 'POST' | 'DELETE', body?: object) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json.error ?? `Failed (${res.status})`);
   return json;
+}
+
+/** Shows a change at once, then reads the lists again. */
+function useChange(list: ListKey) {
+  const qc = useQueryClient();
+  return async (f: (sections: Section[]) => Section[]) => {
+    await qc.cancelQueries({ queryKey: QUERY });
+    qc.setQueryData<Lists>(QUERY, old => (old ? { ...old, [list]: f(old[list]) } : old));
+    qc.invalidateQueries({ queryKey: QUERY });
+  };
 }
 
 export default function TodoPage() {
@@ -30,76 +49,140 @@ export default function TodoPage() {
           {(error as Error).message}
         </div>
       )}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 items-start">
-        <Column list="d1" title="D1" todos={data?.d1} loading={isLoading} />
-        <Column list="private" title="Private" todos={data?.private} loading={isLoading} />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-6 items-start">
+        <Column list="d1" title="D1" sections={data?.d1} loading={isLoading} />
+        <Column list="private" title="Private" sections={data?.private} loading={isLoading} />
       </div>
     </div>
   );
 }
 
-function Column({ list, title, todos, loading }: { list: ListKey; title: string; todos?: Todo[]; loading: boolean }) {
-  const qc = useQueryClient();
-  const [text, setText] = useState('');
+function Column({ list, title, sections, loading }: { list: ListKey; title: string; sections?: Section[]; loading: boolean }) {
+  const change = useChange(list);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
   const [saving, setSaving] = useState(false);
-  const [finishing, setFinishing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const change = (f: (items: Todo[]) => Todo[]) =>
-    qc.setQueryData<Lists>(QUERY, old => (old ? { ...old, [list]: f(old[list]) } : old));
+  const close = () => { setAdding(false); setName(''); setError(null); };
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || saving) return;
+    setSaving(true); setError(null);
+    try {
+      const section = await call('POST', { list, name }) as Section;
+      await change(all => [...all, section]);
+      close();
+    } catch (err) { setError((err as Error).message); }
+    setSaving(false);
+  }
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-xl font-bold text-gray-900">{title}</h2>
+        {!adding && (
+          <button onClick={() => setAdding(true)} disabled={!sections} className={SECONDARY}>
+            <Plus size={12} />Add section
+          </button>
+        )}
+      </div>
+
+      {adding && (
+        <form onSubmit={save} className="rounded-xl border border-gray-200 bg-white p-4">
+          <div className="flex gap-2">
+            <input autoFocus value={name} onChange={e => setName(e.target.value)} maxLength={60}
+              onKeyDown={e => { if (e.key === 'Escape') close(); }}
+              placeholder="Section name" aria-label={`New section in ${title}`} className={INPUT} />
+            <button type="submit" disabled={saving || !name.trim()} className={PRIMARY}>
+              {saving && <Loader2 size={14} className="animate-spin" />}Add
+            </button>
+            <button type="button" onClick={close} className="shrink-0 px-2 text-sm text-gray-500 hover:text-gray-800">Cancel</button>
+          </div>
+          {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
+        </form>
+      )}
+
+      {loading && <Loader2 size={16} className="animate-spin text-gray-400" />}
+      {sections?.map(s => <Tile key={s.id} list={list} section={s} />)}
+    </div>
+  );
+}
+
+function Tile({ list, section }: { list: ListKey; section: Section }) {
+  const change = useChange(list);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const changeTodos = (f: (todos: Todo[]) => Todo[]) =>
+    change(all => all.map(s => (s.id === section.id ? { ...s, todos: f(s.todos) } : s)));
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!text.trim() || saving) return;
     setSaving(true); setError(null);
     try {
-      const todo = await call('POST', { list, text }) as Todo;
-      await qc.cancelQueries({ queryKey: QUERY });
-      change(items => [...items, todo]);
+      const todo = await call('POST', { list, section: section.id, text }) as Todo;
+      await changeTodos(todos => [...todos, todo]);
       setText('');
-      qc.invalidateQueries({ queryKey: QUERY });
     } catch (err) { setError((err as Error).message); }
     setSaving(false);
   }
 
   async function done(todo: Todo) {
     if (!window.confirm(`Mark as done?\n\n${todo.text}`)) return;
-    setFinishing(todo.id); setError(null);
+    setBusy(todo.id); setError(null);
     try {
-      await call('DELETE', { list, id: todo.id });
-      await qc.cancelQueries({ queryKey: QUERY });
-      change(items => items.filter(t => t.id !== todo.id));
-      qc.invalidateQueries({ queryKey: QUERY });
+      await call('DELETE', { list, section: section.id, id: todo.id });
+      await changeTodos(todos => todos.filter(t => t.id !== todo.id));
     } catch (err) { setError((err as Error).message); }
-    setFinishing(null);
+    setBusy(null);
+  }
+
+  async function remove() {
+    if (!window.confirm(`Remove the section "${section.name}"?`)) return;
+    setBusy(section.id); setError(null);
+    try {
+      await call('DELETE', { list, section: section.id });
+      await change(all => all.filter(s => s.id !== section.id));
+    } catch (err) { setError((err as Error).message); }
+    setBusy(null);
   }
 
   return (
-    <section className="min-w-0 rounded-xl border border-gray-200 bg-white p-4 md:p-5">
-      <h2 className="text-lg font-bold text-gray-900 mb-3">{title}</h2>
+    <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-5">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <h3 className="min-w-0 break-words text-base font-bold text-gray-900">{section.name}</h3>
+        {section.id !== GENERAL && section.todos.length === 0 && (
+          <button onClick={remove} disabled={busy === section.id} title="Remove this section"
+            aria-label={`Remove the section ${section.name}`}
+            className="shrink-0 p-1 text-gray-400 hover:text-red-600 disabled:opacity-50">
+            {busy === section.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+          </button>
+        )}
+      </div>
 
-      <form onSubmit={save} className="flex gap-2 mb-4">
+      <form onSubmit={save} className="mb-3 flex gap-2">
         <input value={text} onChange={e => setText(e.target.value)} maxLength={1000}
-          placeholder="New to do" aria-label={`New to do for ${title}`}
-          className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:border-[#2E7D32]" />
-        <button type="submit" disabled={saving || !text.trim()}
-          className="flex items-center gap-1.5 rounded-lg bg-[#1B5E20] hover:bg-[#164a1a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+          placeholder="New to do" aria-label={`New to do for ${section.name}`} className={INPUT} />
+        <button type="submit" disabled={saving || !text.trim()} className={PRIMARY}>
           {saving && <Loader2 size={14} className="animate-spin" />}Save
         </button>
       </form>
 
       {error && <p className="mb-3 text-sm text-red-700">{error}</p>}
 
-      {loading && <Loader2 size={16} className="animate-spin text-gray-400" />}
-      {todos?.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
+      {section.todos.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
       <ul className="divide-y divide-gray-100">
-        {todos?.map(todo => (
+        {section.todos.map(todo => (
           <li key={todo.id} className="flex items-start gap-3 py-2">
             <span aria-hidden className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#2E7D32]" />
             <span className="min-w-0 flex-1 break-words text-sm text-gray-900">{todo.text}</span>
-            <button onClick={() => done(todo)} disabled={finishing === todo.id}
-              className="flex shrink-0 items-center gap-1 rounded-md border border-gray-300 px-2 py-1 text-xs font-semibold text-gray-700 hover:border-[#2E7D32] hover:text-[#1B5E20] disabled:opacity-50">
-              {finishing === todo.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}Done
+            <button onClick={() => done(todo)} disabled={busy === todo.id} className={SECONDARY}>
+              {busy === todo.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}Done
             </button>
           </li>
         ))}
