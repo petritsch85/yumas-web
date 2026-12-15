@@ -121,8 +121,10 @@ export default function MonatsabschlussPage() {
       for (const f of files) {
         if (/\.zip$/i.test(f.name)) {
           const entries = unzipSync(new Uint8Array(await f.arrayBuffer()));
-          for (const [name, bytes] of Object.entries(entries)) {
-            if (name.startsWith('__MACOSX/') || !/\.pdf$/i.test(name)) continue;
+          const inside = Object.entries(entries).filter(([n]) => !n.startsWith('__MACOSX/') && /\.pdf$/i.test(n));
+          /* The Sparkasse's Postfach zip holds other mail next to the statements. */
+          const statements = kind === 'kontoauszug' ? inside.filter(([n]) => /auszug/i.test(n)) : [];
+          for (const [name, bytes] of statements.length ? statements : inside) {
             pdfs.push(new File([bytes], name.split('/').pop() ?? name, { type: 'application/pdf' }));
           }
         } else {
@@ -484,10 +486,10 @@ export default function MonatsabschlussPage() {
                             className="inline-flex items-center gap-1 border border-gray-200 hover:bg-gray-50 disabled:opacity-50 rounded-lg px-2 py-1 text-[11px] font-semibold text-gray-600">
                             {busy === it.key ? <Loader2 size={11} className="animate-spin" /> : <Upload size={11} />}
                             {busy === it.key && progress ? progress
-                              : it.multi ? (ok ? 'weitere hinzufügen' : 'hochladen')
+                              : it.multi ? (it.count > 0 ? 'weitere hinzufügen' : 'hochladen')
                               : (ok ? 'ersetzen' : 'hochladen')}
                           </button>
-                          {ok && (
+                          {it.count > 0 && (
                             <button onClick={() => { if (it.count > 1 && !window.confirm(`Alle ${it.count} Dateien dieser Position entfernen?`)) return; void remove(it.key); }} title="Entfernen"
                               className="ml-1 p-1 text-gray-300 hover:text-red-600"><Trash2 size={12} /></button>
                           )}

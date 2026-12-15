@@ -51,7 +51,7 @@ export interface ManifestItem {
   /**
    * Whether the position holds more than one document.
    *
-   * A Kontoauszug is one document and uploading it again replaces it. Wolt is
+   * A Nexi statement is one document and uploading it again replaces it. Wolt is
    * eighteen five-day periods of four or five PDFs each, which only makes
    * sense as a collection.
    */
@@ -60,8 +60,9 @@ export interface ManifestItem {
 
 export const MANIFEST: ManifestItem[] = [
   { key: 'kontoauszug', folder: '01_Kontoauszug', label: 'Kontoauszug (Sparkasse)',
-    source: 'uploaded', required: true,
-    note: 'Der offizielle Monatsauszug — die Grundlage, gegen die alles andere abgeglichen wird.' },
+    source: 'uploaded', required: true, multi: true,
+    note: 'Der offizielle Monatsauszug — die Grundlage, gegen die alles andere abgeglichen wird. '
+        + 'Teilt die Sparkasse den Monat auf, alle Auszüge hochladen.' },
 
   { key: 'eingangsrechnungen', folder: '02_Eingangsrechnungen', label: 'Eingangsrechnungen',
     source: 'collected', required: true,

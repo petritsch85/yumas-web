@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { zipSync, strToU8 } from 'fflate';
-import { extractText, getDocumentProxy } from 'unpdf';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
-// Plain ESM, shared with scripts/ which runs outside the Next.js build.
-import { parseKontoauszug } from '@/lib/kontoauszug.mjs';
+import { monthStatements, statementGap, type MonthStatement } from '@/lib/month-statements';
 import {
   MANIFEST, monthRange, monthLabel, documentName, isSubstituteRecord,
   manifestSummary, type ItemStatus,
@@ -28,7 +26,7 @@ export const maxDuration = 300;
  */
 
 type Admin = ReturnType<typeof getSupabaseAdmin>;
-type Doc = { path: string; bucket: string; name: string; seq?: number; page?: number };
+type Doc = { path: string; bucket: string; name: string; seq?: number; page?: number; pageOffset?: number };
 
 /**
  * Where each booking sits in the printed statement.
@@ -42,25 +40,19 @@ type Doc = { path: string; bucket: string; name: string; seq?: number; page?: nu
  * Keyed on date and signed amount, which is what reconciled the month exactly.
  */
 type Booking = { seq: number; page: number };
-async function bookingOrder(admin: Admin, month: string): Promise<Map<string, Booking>> {
+function bookingOrder(statements: MonthStatement[]): Map<string, Booking> {
   const order = new Map<string, Booking>();
-  const { data: doc } = await admin.from('month_documents')
-    .select('file_path,bucket').eq('kind', 'kontoauszug').eq('month', `${month}-01`).maybeSingle();
-  if (!doc?.file_path) return order;
-
-  try {
-    const { data: file } = await admin.storage.from(doc.bucket || 'cashflow-files').download(doc.file_path);
-    if (!file) return order;
-    const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
-    const { text } = await extractText(pdf, { mergePages: true });
-    const parsed = parseKontoauszug(text) as { entries: { date: string; amount: number; page: number }[] };
-    parsed.entries.forEach((e, i) => {
+  /* Several statements in a month are numbered through, as they are printed. */
+  let seq = 0;
+  for (const s of statements) {
+    for (const e of s.parsed?.entries ?? []) {
+      seq++;
       const key = `${e.date}|${Math.round(e.amount * 100)}`;
       /* First occurrence wins: two identical bookings on a day are filed in the
          order they print, and the second invoice takes the later slot anyway. */
-      if (!order.has(key)) order.set(key, { seq: i + 1, page: e.page });
-    });
-  } catch { /* an unreadable statement just means no ordering */ }
+      if (!order.has(key)) order.set(key, { seq, page: s.pageOffset + e.page });
+    }
+  }
   return order;
 }
 
@@ -349,8 +341,10 @@ async function gapsFor(admin: Admin, month: string, order: Map<string, Booking>)
 }
 
 async function statuses(admin: Admin, month: string): Promise<(ItemStatus & { docs: Doc[]; gaps?: Gap[] })[]> {
-  const [order, keys, paypalKeys] = await Promise.all([
-    bookingOrder(admin, month), paymentKeys(admin), paypalBookings(admin)]);
+  const [statements, keys, paypalKeys] = await Promise.all([
+    monthStatements(admin, month), paymentKeys(admin), paypalBookings(admin)]);
+  const order = bookingOrder(statements);
+  const statementMissing = await statementGap(admin, month, statements);
   const allGaps = await gapsFor(admin, month, order);
   /* A PayPal purchase with no invoice belongs to the PayPal position, not the
      general one, so each is chased where it will be filed. */
@@ -359,7 +353,13 @@ async function statuses(admin: Admin, month: string): Promise<(ItemStatus & { do
   const paypalGaps = allGaps.filter(isPaypalGap);
   const out: (ItemStatus & { docs: Doc[]; gaps?: Gap[] })[] = [];
   for (const item of MANIFEST) {
-    const { docs, missingFiles, detail, incomplete } = await gather(admin, item.key, month, order, keys, paypalKeys);
+    const { docs, missingFiles, detail, incomplete } = item.key === 'kontoauszug'
+      ? {
+          missingFiles: 0, incomplete: statementMissing,
+          detail: statements.length > 1 ? statements.map(s => s.parsed?.number ?? s.filename).join(' + ') : undefined,
+          docs: statements.map((s): Doc => ({ bucket: s.bucket, path: s.path, name: s.filename, pageOffset: s.pageOffset })),
+        }
+      : await gather(admin, item.key, month, order, keys, paypalKeys);
     const unplaced = docs.filter(d => d.seq === undefined).length;
     out.push({
       item, count: docs.length, missingFiles, incomplete, docs,
@@ -428,6 +428,8 @@ type PlanPart = {
   firstPageOnly?: boolean;
   /** For an incoming invoice: the statement page it is filed behind. */
   behindPage?: number;
+  /** For a statement: how many pages of the month's statements come before it. */
+  pageOffset?: number;
 };
 function printPlan(month: string, st: (ItemStatus & { docs: Doc[]; gaps?: Gap[] })[], order: string[]) {
   const by = (k: string) => st.find(x => x.item.key === k);
@@ -435,8 +437,9 @@ function printPlan(month: string, st: (ItemStatus & { docs: Doc[]; gaps?: Gap[] 
   const sec1 = '1 Kontoauszug & Eingangsrechnungen';
   for (const key of order) {
     if (key === 'kontoauszug') {
-      const statement = by('kontoauszug')?.docs[0];
-      if (statement) parts.push({ section: sec1, label: 'Kontoauszug', bucket: statement.bucket, path: statement.path });
+      for (const s of by('kontoauszug')?.docs ?? []) {
+        parts.push({ section: sec1, label: 'Kontoauszug', bucket: s.bucket, path: s.path, pageOffset: s.pageOffset ?? 0 });
+      }
       for (const d of by('eingangsrechnungen')?.docs ?? []) {
         parts.push({ section: sec1, label: d.name, bucket: d.bucket, path: d.path, behindPage: d.page });
       }

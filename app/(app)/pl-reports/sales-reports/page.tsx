@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { monthBalances, type StatementRow } from '@/lib/statement-chain';
 import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
@@ -1755,7 +1756,7 @@ export default function SalesReportsPage() {
       const read = (cols: string) =>
         supabase.from('month_documents').select(cols).in('kind', kinds);
 
-      let { data, error } = await read('kind,month,opening_balance,closing_balance,working_capital,fees');
+      let { data, error } = await read('kind,month,filename,opening_balance,closing_balance,working_capital,fees');
       /* The figure columns arrive with supabase/add_paypal_figures.sql, and a
          select naming a column that is not there fails the whole query — so
          fall back to the balances alone rather than losing them too. */
@@ -1852,16 +1853,16 @@ export default function SalesReportsPage() {
   /** The bank's balances per month, keyed 2026-09. */
   const groupBalances = useMemo(() => {
     const m: Record<string, { opening: number | null; closing: number | null }> = {};
+    const byMonth = new Map<string, StatementRow[]>();
     for (const b of gmBalances as Record<string, unknown>[]) {
       const key = String(b.month ?? '').slice(0, 7);
       /* Only the Sparkasse statement sets the balances the month opens and
          closes on; PayPal's row is there for its Working Capital figure. */
       if (!key || b.kind !== 'kontoauszug') continue;
-      m[key] = {
-        opening: b.opening_balance === null || b.opening_balance === undefined ? null : Number(b.opening_balance),
-        closing: b.closing_balance === null || b.closing_balance === undefined ? null : Number(b.closing_balance),
-      };
+      byMonth.set(key, [...(byMonth.get(key) ?? []), b as unknown as StatementRow]);
     }
+    /* A month the bank split opens with its first statement and closes with its last. */
+    for (const [key, rows] of byMonth) m[key] = monthBalances(rows);
     return m;
   }, [gmBalances]);
 

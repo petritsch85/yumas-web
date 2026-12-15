@@ -20,6 +20,7 @@ type Part = {
   generated?: { kind: 'wolt-summary' | 'lieferando' | 'webshop' | 'toogoodtogo'; store?: string };
   firstPageOnly?: boolean;
   behindPage?: number;
+  pageOffset?: number;
 };
 type Plan = { month: string; label: string; checklist: string; parts: Part[] };
 
@@ -185,28 +186,34 @@ export async function buildCheckoutPdf(month: string, onProgress: (done: number,
   /* The statement, page by page, each followed by what it paid. */
   const isStatementSection = (p: Part) => p.section.startsWith('1 ');
   const statementSection = async () => {
-    const statement = plan.parts.find(p => p.label === 'Kontoauszug');
-    const invoices = plan.parts.filter(p => isStatementSection(p) && p !== statement);
-    if (!statement) {
+    /* Usually one; two when the bank split the month. Pages count through both. */
+    const statements = plan.parts.filter(p => isStatementSection(p) && p.label === 'Kontoauszug');
+    const invoices = plan.parts.filter(p => isStatementSection(p) && p.label !== 'Kontoauszug');
+    if (!statements.length) {
       for (const inv of invoices) { await add(inv); tick(inv.label); }
       return;
     }
-    let src: PDFDocument | null = null;
-    try {
-      const { bytes } = await fetchBytes(statement, month);
-      src = await PDFDocument.load(bytes, { ignoreEncryption: true });
-    } catch (e) {
-      failed.push(`Kontoauszug: ${e instanceof Error ? e.message : 'Fehler'}`);
-    }
-    tick('Kontoauszug');
-    const pageCount = src?.getPageCount() ?? 0;
-    for (let i = 0; i < pageCount; i++) {
-      const [pg] = await out.copyPages(src!, [i]);
-      out.addPage(pg);
-      for (const inv of invoices.filter(x => x.behindPage === i + 1)) { await add(inv); tick(inv.label); }
+    const filed = new Set<Part>();
+    for (const statement of statements) {
+      let src: PDFDocument | null = null;
+      try {
+        const { bytes } = await fetchBytes(statement, month);
+        src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      } catch (e) {
+        failed.push(`Kontoauszug: ${e instanceof Error ? e.message : 'Fehler'}`);
+      }
+      tick('Kontoauszug');
+      const pageCount = src?.getPageCount() ?? 0;
+      for (let i = 0; i < pageCount; i++) {
+        const [pg] = await out.copyPages(src!, [i]);
+        out.addPage(pg);
+        for (const inv of invoices.filter(x => x.behindPage === (statement.pageOffset ?? 0) + i + 1 && !filed.has(x))) {
+          filed.add(inv); await add(inv); tick(inv.label);
+        }
+      }
     }
     /* Paid in no booking of this month, or on a page the statement does not have. */
-    for (const inv of invoices.filter(x => !x.behindPage || x.behindPage > pageCount)) { await add(inv); tick(inv.label); }
+    for (const inv of invoices.filter(x => !filed.has(x))) { await add(inv); tick(inv.label); }
   };
 
   /* Everything in the plan's order, which is the one set under "Sequencing". */

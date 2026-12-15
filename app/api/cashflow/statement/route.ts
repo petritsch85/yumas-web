@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { extractText, getDocumentProxy } from 'unpdf';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
-// Plain ESM, shared with scripts/ which runs outside the Next.js build.
-import { parseKontoauszug } from '@/lib/kontoauszug.mjs';
+import { monthStatements, readStatement, type ParsedStatement } from '@/lib/month-statements';
+import { sameStatement, statementNo } from '@/lib/statement-chain';
 import { splitPayee } from '@/lib/statement-import';
 import { classifyTransaction } from '@/lib/cashflow-categorize';
 import { counterpartyFor } from '@/lib/counterparty-category';
@@ -33,15 +32,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Attach the Kontoauszug PDF as "file".' }, { status: 400 });
   }
 
-  let parsed;
+  let parsed: ParsedStatement;
   try {
-    const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
-    const { text } = await extractText(pdf, { mergePages: true });
-    parsed = parseKontoauszug(text) as {
-      entries: Entry[]; from: string | null; to: string | null; number: string | null;
-      openingBalance: number | null; closingBalance: number | null;
-      net: number; balanced: boolean | null;
-    };
+    ({ parsed } = await readStatement(new Uint8Array(await file.arrayBuffer())));
   } catch (e) {
     return NextResponse.json({ error: `Could not read the PDF: ${e instanceof Error ? e.message : 'unknown'}` }, { status: 400 });
   }
@@ -90,12 +83,25 @@ export async function POST(req: NextRequest) {
         file_path: path, bucket: 'cashflow-files', byte_size: file.size,
         opening_balance: openingBalance, closing_balance: closingBalance,
       };
-      let { error } = await admin.from('month_documents').upsert(row, { onConflict: 'kind,month' });
+      /* One row per statement: the month may have several, and the same one
+         filed under another name is replaced. */
+      const { data: others } = await admin.from('month_documents')
+        .select('id,filename,file_path,opening_balance,closing_balance').eq('kind', 'kontoauszug').eq('month', `${month}-01`);
+      let { error } = await admin.from('month_documents').upsert(row, { onConflict: 'kind,month,filename' });
+      if (!error) {
+        for (const o of others ?? []) {
+          if (o.filename !== file.name) {
+            if (!sameStatement(o, row)) continue;
+            await admin.from('month_documents').delete().eq('id', o.id);
+          }
+          await admin.storage.from('cashflow-files').remove([o.file_path as string]).catch(() => {});
+        }
+      }
       if (error && /opening_balance|closing_balance/.test(error.message)) {
         /* Columns arrive with supabase/add_month_balances.sql. */
         const { opening_balance: _o, closing_balance: _c, ...basic } = row;
         void _o; void _c;
-        ({ error } = await admin.from('month_documents').upsert(basic, { onConflict: 'kind,month' }));
+        ({ error } = await admin.from('month_documents').upsert(basic, { onConflict: 'kind,month,filename' }));
       }
       /* The table arrives with supabase/add_month_documents.sql; until it has
          been run the statement still applies, it just is not filed. */
@@ -125,7 +131,16 @@ export async function POST(req: NextRequest) {
   const ours = new Map<number, typeof rows>();
   for (const r of rows) ours.set(signed(r), [...(ours.get(signed(r)) ?? []), r]);
   const bank = new Map<number, Entry[]>();
-  for (const e of entries) {
+  /* When the bank splits a month, both statements can book on the day they
+     meet. The other one's bookings of that day are in the ledger too, and
+     without them here they would read as never booked and be deleted. */
+  const neighbours = (await Promise.all(
+    [...new Set([from.slice(0, 7), to.slice(0, 7)])].map(m => monthStatements(admin, m))))
+    .flat()
+    .filter(s => s.parsed?.number !== number && (statementNo(s.filename) === null || statementNo(s.filename) !== statementNo(file.name)))
+    .flatMap(s => s.parsed?.entries ?? [])
+    .filter(e => e.date >= from && e.date <= to);
+  for (const e of [...entries, ...neighbours]) {
     const c = Math.round(e.amount * 100);
     bank.set(c, [...(bank.get(c) ?? []), e]);
   }

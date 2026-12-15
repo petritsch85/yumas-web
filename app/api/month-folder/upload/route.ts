@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
-import { itemFor } from '@/lib/month-folder';
+import { itemFor, monthLabel, monthRange } from '@/lib/month-folder';
 import { parsePaypalStatement } from '@/lib/paypal-statement';
 import { importNexiPdf } from '@/lib/nexi-import';
 import { parseAmexStatement, type AmexStatement } from '@/lib/amex-statement';
@@ -9,7 +9,8 @@ import { linkAmexStatement, replaceSameMerchant } from '@/lib/amex-import';
 import { unzipSync } from 'fflate';
 import { parseTgtgStatement } from '@/lib/tgtg-statement';
 import { importTgtgMonth } from '@/lib/tgtg-import';
-import { parseKontoauszug } from '@/lib/kontoauszug.mjs';
+import { readStatement, type ParsedStatement } from '@/lib/month-statements';
+import { sameStatement } from '@/lib/statement-chain';
 import { parsePluxeeStatement, linkPluxeeStatement, type PluxeeStatement } from '@/lib/pluxee-statement';
 
 export const maxDuration = 60;
@@ -73,6 +74,23 @@ async function fileDocument(
   file: File, kind: string, month: string, item: NonNullable<ReturnType<typeof itemFor>>,
 ): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const admin = getSupabaseAdmin();
+
+  /* A month can hold several Kontoauszüge, so a wrong one no longer replaces
+     the right one and must be turned away before it is filed. */
+  let statement: ParsedStatement | null = null;
+  if (kind === 'kontoauszug') {
+    try { statement = (await readStatement(new Uint8Array(await file.arrayBuffer()))).parsed; }
+    catch (e) { console.warn('[month-folder] Kontoauszug not read:', e instanceof Error ? e.message : e); }
+    if (statement && !statement.number) {
+      return { ok: false, status: 400, body: { error: 'Das ist kein Sparkassen-Kontoauszug.' } };
+    }
+    const { from, to } = monthRange(month);
+    if (statement?.from && statement.to && (statement.to < from || statement.from > to)) {
+      return { ok: false, status: 400, body: {
+        error: `Auszug ${statement.number} gehört zu ${monthLabel(statement.from.slice(0, 7))}, nicht zu ${monthLabel(month)}.` } };
+    }
+  }
+
   const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const path = `monatsabschluss/${month}/${kind}_${Date.now()}_${safe}`;
 
@@ -85,7 +103,7 @@ async function fileDocument(
   /**
    * A position that holds one document replaces; one that holds many adds.
    *
-   * A Kontoauszug uploaded twice should leave one copy in the folder. Wolt's
+   * A Nexi statement uploaded twice should leave one copy in the folder. Wolt's
    * eighteen periods of four PDFs each should leave seventy-odd — so only the
    * single-document positions are cleared first, and the rest are kept unique
    * by filename so re-uploading the same file overwrites itself.
@@ -161,14 +179,20 @@ async function fileDocument(
      filed here and the statement stayed blank, because only the Cash Flow
      page's upload read them. Kept only when the statement balances. */
   if (kind === 'kontoauszug') {
-    try {
-      const pdf = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
-      const { text } = await extractText(pdf, { mergePages: true });
-      const st = parseKontoauszug(String(text)) as { balanced: boolean | null; openingBalance: number | null; closingBalance: number | null };
-      if (st.balanced) { extra.opening_balance = st.openingBalance; extra.closing_balance = st.closingBalance; }
-      else console.warn('[month-folder] Kontoauszug does not balance; balances not kept');
-    } catch (e) {
-      console.warn('[month-folder] Kontoauszug not read:', e instanceof Error ? e.message : e);
+    if (statement?.balanced) {
+      extra.opening_balance = statement.openingBalance;
+      extra.closing_balance = statement.closingBalance;
+    } else console.warn('[month-folder] Kontoauszug does not balance; balances not kept');
+
+    /* The same statement downloaded again is called "… (1).PDF": it replaces
+       its first copy, while the month's other statement stays. */
+    const { data: others } = await admin.from('month_documents')
+      .select('id,filename,file_path,opening_balance,closing_balance')
+      .eq('kind', kind).eq('month', `${month}-01`).neq('filename', file.name);
+    for (const o of others ?? []) {
+      if (!sameStatement(o, { filename: file.name, ...extra })) continue;
+      const { error } = await admin.from('month_documents').delete().eq('id', o.id);
+      if (!error) superseded.push(o.file_path as string);
     }
   }
 
