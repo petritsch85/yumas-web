@@ -117,6 +117,19 @@ export async function editTodo(userId: string, list: TodoList, section: string, 
   return { id: next, text };
 }
 
+/** Into another section of the same list, at its end. Returns the to-do's new id. */
+export async function moveTodo(userId: string, list: TodoList, section: string, id: string, to: string): Promise<{ id: string }> {
+  if (!ID.test(id)) throw new TodoError('Unknown to-do.');
+  if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
+  if (to === section) throw new TodoError('The to-do is already in this section.');
+  await requireSection(userId, list, to);
+  const next = `${Date.now()}_${randomUUID()}`;
+  const { error } = await bucket().move(
+    `${userId}/${todoFolder(list, section)}/${id}.json`, `${userId}/${todoFolder(list, to)}/${next}.json`);
+  if (error) throw new TodoError('This to-do could not be moved. Please reload the page.');
+  return { id: next };
+}
+
 export async function finishTodo(userId: string, list: TodoList, section: string, id: string): Promise<void> {
   if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
   await retire(userId, todoFolder(list, section), id);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import {
-  addSection, addTodo, editTodo, finishTodo, GENERAL, isTodoList, readSections, removeSection,
+  addSection, addTodo, editTodo, finishTodo, GENERAL, isTodoList, moveTodo, readSections, removeSection,
   SECTION_MAX_LENGTH, TODO_MAX_LENGTH, TodoError,
 } from '@/lib/todos';
 
@@ -41,13 +41,18 @@ export async function POST(req: NextRequest) {
   } catch (e) { return failed(e); }
 }
 
-// { list, section, id, text } → changes a to-do's text
+// { list, section, id, text } → changes a to-do's text · { list, section, id, to } → moves it to another section
 export async function PATCH(req: NextRequest) {
   const user = await currentUser();
   if (!user) return fail('Please log in again.', 401);
   const body = await req.json().catch(() => ({}));
-  const text = String(body.text ?? '').trim();
   if (!isTodoList(body.list)) return fail('Unknown list.', 400);
+  if (body.to !== undefined) {
+    try {
+      return NextResponse.json(await moveTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), String(body.to)));
+    } catch (e) { return failed(e); }
+  }
+  const text = String(body.text ?? '').trim();
   if (!text) return fail('Please enter some text.', 400);
   if (text.length > TODO_MAX_LENGTH) return fail(`Please keep it under ${TODO_MAX_LENGTH} characters.`, 400);
   try {

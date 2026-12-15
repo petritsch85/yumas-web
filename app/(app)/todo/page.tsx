@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Check, FolderInput, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 
 type Todo = { id: string; text: string };
 type Section = { id: string; name: string; todos: Todo[] };
@@ -105,12 +105,12 @@ function Column({ list, title, sections, loading }: { list: ListKey; title: stri
       )}
 
       {loading && <Loader2 size={16} className="animate-spin text-gray-400" />}
-      {sections?.map(s => <Tile key={s.id} list={list} section={s} />)}
+      {sections?.map(s => <Tile key={s.id} list={list} section={s} others={sections.filter(o => o.id !== s.id)} />)}
     </div>
   );
 }
 
-function Tile({ list, section }: { list: ListKey; section: Section }) {
+function Tile({ list, section, others }: { list: ListKey; section: Section; others: Section[] }) {
   const change = useChange(list);
   const [text, setText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -135,6 +135,18 @@ function Tile({ list, section }: { list: ListKey; section: Section }) {
   async function edit(todo: Todo, next: string) {
     const changed = await call('PATCH', { list, section: section.id, id: todo.id, text: next }) as Todo;
     await changeTodos(todos => todos.map(t => (t.id === todo.id ? changed : t)));
+  }
+
+  async function move(todo: Todo, to: string) {
+    setBusy(todo.id); setError(null);
+    try {
+      const { id } = await call('PATCH', { list, section: section.id, id: todo.id, to }) as { id: string };
+      await change(all => all.map(s =>
+        s.id === section.id ? { ...s, todos: s.todos.filter(t => t.id !== todo.id) }
+        : s.id === to ? { ...s, todos: [...s.todos, { ...todo, id }] }
+        : s));
+    } catch (err) { setError((err as Error).message); }
+    setBusy(null);
   }
 
   async function done(todo: Todo) {
@@ -183,15 +195,16 @@ function Tile({ list, section }: { list: ListKey; section: Section }) {
       {section.todos.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
       <ul className="divide-y divide-gray-100">
         {section.todos.map(todo => (
-          <Row key={todo.id} todo={todo} busy={busy === todo.id} onEdit={edit} onDone={done} />
+          <Row key={todo.id} todo={todo} busy={busy === todo.id} others={others} onEdit={edit} onMove={move} onDone={done} />
         ))}
       </ul>
     </section>
   );
 }
 
-function Row({ todo, busy, onEdit, onDone }: {
-  todo: Todo; busy: boolean; onEdit: (todo: Todo, text: string) => Promise<void>; onDone: (todo: Todo) => void;
+function Row({ todo, busy, others, onEdit, onMove, onDone }: {
+  todo: Todo; busy: boolean; others: Section[]; onEdit: (todo: Todo, text: string) => Promise<void>;
+  onMove: (todo: Todo, to: string) => void; onDone: (todo: Todo) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null); // null = not editing
   const [saving, setSaving] = useState(false);
@@ -239,6 +252,18 @@ function Row({ todo, busy, onEdit, onDone }: {
         <button onClick={() => setDraft(todo.text)} disabled={busy} className={SECONDARY}>
           <Pencil size={12} />Edit
         </button>
+        {others.length > 0 && (
+          // The browser's own menu, laid invisibly over the button.
+          <span className={`relative ${SECONDARY} focus-within:border-[#2E7D32]`} title="Move to another section">
+            <FolderInput size={14} />
+            <select value="" disabled={busy} onChange={e => onMove(todo, e.target.value)}
+              aria-label={`Move "${todo.text}" to another section`}
+              className="absolute inset-0 h-full w-full cursor-pointer text-sm text-gray-900 opacity-0">
+              <option value="" disabled>Move to…</option>
+              {others.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </span>
+        )}
         <button onClick={() => onDone(todo)} disabled={busy} className={SECONDARY}>
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}Done
         </button>
