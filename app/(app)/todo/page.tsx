@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, FolderInput, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FolderInput, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 
 type Todo = { id: string; text: string };
 type Section = { id: string; name: string; todos: Todo[] };
@@ -29,6 +29,16 @@ async function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: object) 
   if (!res.ok) throw new Error(json.error ?? `Failed (${res.status})`);
   return json;
 }
+
+/** Which sections are folded out, remembered in this browser. General starts open, the others closed. */
+const OPEN_KEY = 'yumas-todo-open';
+function readOpen(): Record<string, boolean> {
+  try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? '{}') ?? {}; } catch { return {}; }
+}
+function rememberOpen(key: string, open: boolean) {
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify({ ...readOpen(), [key]: open })); } catch { /* not remembered */ }
+}
+const openKey = (list: ListKey, section: string) => `${list}/${section}`;
 
 /** Shows a change at once, then reads the lists again. */
 function useChange(list: ListKey) {
@@ -72,6 +82,7 @@ function Column({ list, title, sections, loading }: { list: ListKey; title: stri
     setSaving(true); setError(null);
     try {
       const section = await call('POST', { list, name }) as Section;
+      rememberOpen(openKey(list, section.id), true); // a new section is there to be filled
       await change(all => [...all, section]);
       close();
     } catch (err) { setError((err as Error).message); }
@@ -112,6 +123,8 @@ function Column({ list, title, sections, loading }: { list: ListKey; title: stri
 
 function Tile({ list, section, others }: { list: ListKey; section: Section; others: Section[] }) {
   const change = useChange(list);
+  const key = openKey(list, section.id);
+  const [open, setOpen] = useState(() => readOpen()[key] ?? section.id === GENERAL);
   const [text, setText] = useState('');
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -159,6 +172,11 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
     setBusy(null);
   }
 
+  function toggle() {
+    rememberOpen(key, !open);
+    setOpen(!open);
+  }
+
   async function remove() {
     if (!window.confirm(`Remove the section "${section.name}"?`)) return;
     setBusy(section.id); setError(null);
@@ -171,8 +189,17 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
 
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-5">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <h3 className="min-w-0 break-words text-base font-bold text-gray-900">{section.name}</h3>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="min-w-0 flex-1 text-base font-bold text-gray-900">
+          <button onClick={toggle} aria-expanded={open} className="flex w-full items-start gap-2 text-left">
+            {open ? <ChevronDown size={18} className="mt-[3px] shrink-0 text-gray-400" />
+              : <ChevronRight size={18} className="mt-[3px] shrink-0 text-gray-400" />}
+            <span className="min-w-0 break-words">{section.name}</span>
+            <span className="mt-[2px] shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">
+              {section.todos.length}
+            </span>
+          </button>
+        </h3>
         {section.id !== GENERAL && section.todos.length === 0 && (
           <button onClick={remove} disabled={busy === section.id} title="Remove this section"
             aria-label={`Remove the section ${section.name}`}
@@ -182,6 +209,10 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
         )}
       </div>
 
+      {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
+
+      {/* Hidden rather than removed, so half-typed text survives folding. */}
+      <div hidden={!open} className="mt-3">
       <form onSubmit={save} className="mb-3 flex gap-2">
         <input value={text} onChange={e => setText(e.target.value)} maxLength={1000}
           placeholder="New to do" aria-label={`New to do for ${section.name}`} className={INPUT} />
@@ -190,14 +221,13 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
         </button>
       </form>
 
-      {error && <p className="mb-3 text-sm text-red-700">{error}</p>}
-
       {section.todos.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
       <ul className="divide-y divide-gray-100">
         {section.todos.map(todo => (
           <Row key={todo.id} todo={todo} busy={busy === todo.id} others={others} onEdit={edit} onMove={move} onDone={done} />
         ))}
       </ul>
+      </div>
     </section>
   );
 }
