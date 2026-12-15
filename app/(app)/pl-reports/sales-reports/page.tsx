@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CASH_LINES, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
+import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
@@ -1878,6 +1878,8 @@ export default function SalesReportsPage() {
     const operating: Record<string, number> = {};
     /* The operating payments again, by P&L cost line: line → month → amount. */
     const lines: Record<string, Record<string, number>> = {};
+    /* VAT paid to or refunded by the tax office: an adjustment to sales, not a cost. */
+    const vat: Record<string, number> = {};
     const financing: Record<string, number> = {};
 
     /* Putting money in, taking it out, and what the borrowing costs. */
@@ -1886,7 +1888,7 @@ export default function SalesReportsPage() {
     for (const t of gmFinancing as Record<string, unknown>[]) {
       const month = String(t.date ?? '').slice(0, 7);
       if (!month) continue;
-      const value = Math.abs(Number(t.amount_cents ?? 0)) / 100;
+      let value = Math.abs(Number(t.amount_cents ?? 0)) / 100;
       if (!value) continue;
       const isIn = t.direction === 'in';
       const narrative = `${t.counterparty ?? ''} ${t.description ?? ''}`;
@@ -1901,9 +1903,17 @@ export default function SalesReportsPage() {
       }
       /* Everything carries its sign: money in positive, money out negative,
          so a column reads as a column and nothing has to be negated by eye. */
+      const parts = cashParts?.(t as unknown as CashTx) ?? [];
+      const vatPart = parts.filter(p => p.line === VAT_LINE).reduce((s, p) => s + p.amount, 0);
+      if (vatPart) {
+        vat[month] = (vat[month] ?? 0) + (isIn ? vatPart : -vatPart);
+        value -= vatPart;
+        if (value < 0.005) continue;
+      }
       if (!isIn) {
         operating[month] = (operating[month] ?? 0) - value;
-        for (const p of cashParts?.(t as unknown as CashTx) ?? []) {
+        for (const p of parts) {
+          if (p.line === VAT_LINE) continue;
           const line = (lines[p.line] ??= {});
           line[month] = (line[month] ?? 0) - p.amount;
         }
@@ -1949,7 +1959,7 @@ export default function SalesReportsPage() {
       sales[month] = (sales[month] ?? 0) + v;
       financing[month] = (financing[month] ?? 0) - v;
     }
-    return { sales, otherIncome, operating, financing, lines };
+    return { sales, otherIncome, operating, financing, lines, vat };
   }, [gmFinancing, gmWoltCapital, gmBalances, cashParts]);
 
   /**
@@ -8471,9 +8481,17 @@ export default function SalesReportsPage() {
               const FINANCING = /darl\.-leistung|zinsr[üu]ckzahlung|gesellschafterdarlehen|darlehen vom/i;
               /* One cost line: the operating payments that belong to it. */
               const costLine = bucket.startsWith('line-') ? bucket.slice(5) : null;
-              const share = (t: Record<string, unknown>) =>
+              const partOf = (t: Record<string, unknown>, line: string) =>
                 (cashParts?.(t as unknown as CashTx) ?? [])
-                  .filter(p => p.line === costLine).reduce((s, p) => s + p.amount, 0);
+                  .filter(p => p.line === line).reduce((s, p) => s + p.amount, 0);
+              /* Signed like the line above: out negative, in positive. */
+              const value = (t: Record<string, unknown>) => {
+                const sign = t.direction === 'in' ? 1 : -1;
+                if (costLine) return sign * partOf(t, costLine);
+                if (bucket === 'vat') return sign * partOf(t, VAT_LINE);
+                const whole = Math.abs(Number(t.amount_cents ?? 0)) / 100;
+                return sign * (bucket === 'financing' ? whole : whole - partOf(t, VAT_LINE));
+              };
               const hits = (gmFinancing as Record<string, unknown>[]).filter(t => {
                 if (!String(t.date ?? '').startsWith(prefix)) return false;
                 const narrative = `${t.counterparty ?? ''} ${t.description ?? ''}`;
@@ -8482,13 +8500,9 @@ export default function SalesReportsPage() {
                 const where = isFin ? 'financing'
                   : isIn ? (String(t.category ?? '').startsWith('S - ') ? 'sales' : 'otherIncome')
                   : 'operating';
-                return costLine ? where === 'operating' && share(t) !== 0 : where === bucket;
+                return (costLine ? where === 'operating' : bucket === 'vat' ? !isFin : where === bucket)
+                  && Math.abs(value(t)) >= 0.005;
               });
-
-              /* Signed like the line above: out negative, in positive. */
-              const value = (t: Record<string, unknown>) =>
-                costLine ? -share(t)
-                  : (t.direction === 'in' ? 1 : -1) * Math.abs(Number(t.amount_cents ?? 0)) / 100;
 
               /* The Wolt lending is in these two lines but never in the bank,
                  so it has no booking to list. Without a row of its own the
@@ -8948,6 +8962,11 @@ export default function SalesReportsPage() {
               return months.length ? groupBalances[months[months.length - 1]].closing : null;
             };
             const regularSales = monthOrYear(groupCashflow.sales);
+            const vatSettled   = monthOrYear(groupCashflow.vat);
+            const salesAfterVat = (colKey: string) => {
+              const s = regularSales(colKey), v = vatSettled(colKey);
+              return s === null && v === null ? null : (s ?? 0) + (v ?? 0);
+            };
             const otherIncome  = monthOrYear(groupCashflow.otherIncome);
             const operatingOut = monthOrYear(groupCashflow.operating);
             const financingOut = monthOrYear(groupCashflow.financing);
@@ -8964,7 +8983,7 @@ export default function SalesReportsPage() {
               const open = openingBalance(colKey), close = closingBalance(colKey);
               if (open === null || close === null) return null;
               /* Every line carries its own sign, so the movement is their sum. */
-              const movement = (regularSales(colKey) ?? 0) + (otherIncome(colKey) ?? 0)
+              const movement = (salesAfterVat(colKey) ?? 0) + (otherIncome(colKey) ?? 0)
                 + (operatingOut(colKey) ?? 0) + (financingOut(colKey) ?? 0);
               const gap = close - (open + movement);
               /* Zero, not blank, when it reconciles: blank is kept for the months
@@ -9071,6 +9090,9 @@ export default function SalesReportsPage() {
                       {valueLine('cf-open',  'Opening balance',  openingBalance, { bold: true, reported: true })}
                       {valueLine('cf-sales', 'Regular sales',   regularSales, { indent: true, drill: 'cf-sales' })}
                       {drillRows('cf-sales')}
+                      {valueLine('cf-vat', 'VAT paid / refunded', vatSettled, { indent: true, drill: 'cf-vat' })}
+                      {drillRows('cf-vat')}
+                      {valueLine('cf-sales-net', 'Sales after VAT', salesAfterVat, { bold: true })}
                       {valueLine('cf-other', 'Other income',    otherIncome,  { indent: true, drill: 'cf-otherIncome' })}
                       {drillRows('cf-otherIncome')}
                       {CASH_LINES.flatMap(l => [
@@ -9122,8 +9144,8 @@ export default function SalesReportsPage() {
                   {' '}Operating costs are split into the P&amp;L&rsquo;s own cost lines: by the bill a payment is
                   linked to, else by what that payee&rsquo;s bills are usually booked as, else by the booking&rsquo;s
                   category. They are payments including VAT in the month they left the account, so they differ from
-                  the P&amp;L, which is net and by invoice month. VAT paid to the tax office has no line in the
-                  P&amp;L and is shown on its own; the Lohnsteuer part of the same debit counts to staff costs.
+                  the P&amp;L, which is net and by invoice month. VAT paid to or refunded by the tax office
+                  is not a cost: it adjusts sales. The Lohnsteuer part of the same debit counts to staff costs.
                   {' '}Every line carries its own sign: money in positive, money out negative, so the
                   movement is simply their sum.
                   {' '}Wolt and PayPal both withhold their lending from the payout, so that money never

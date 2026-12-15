@@ -28,9 +28,15 @@ export const CASH_LINES: { key: string; label: string }[] = [
   { key: 'marketing',    label: 'Marketing' },
   { key: 'repairs',      label: 'Repairs & maintenance' },
   { key: 'other',        label: 'Other operating costs' },
-  /* Not a P&L line: the P&L is net of VAT, the bank is not. */
-  { key: 'vat',          label: 'VAT paid to the tax office' },
 ];
+
+/**
+ * VAT settled with the tax office, in either direction.
+ *
+ * Not a cost line: the sales in the bank are gross, and this is the part of
+ * them that was never ours, so the statement adjusts sales by it.
+ */
+export const VAT_LINE = 'vat';
 
 const LINE_OF_BILL_CATEGORY: Record<string, string> = {
   'Food Cost': 'cogs', 'Drinks Cost': 'cogs', 'Packaging': 'cogs',
@@ -76,7 +82,7 @@ const euros = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'));
 function taxParts(description: string, amount: number): CashPart[] | null {
   const parts: CashPart[] = [];
   for (const m of description.matchAll(/(LOHNST|UMS\.ST)\D.*?([\d.]+,\d{2})\s*EUR/g)) {
-    parts.push({ line: m[1] === 'LOHNST' ? 'staff' : 'vat', amount: euros(m[2]) });
+    parts.push({ line: m[1] === 'LOHNST' ? 'staff' : VAT_LINE, amount: euros(m[2]) });
   }
   const sum = parts.reduce((t, p) => t + p.amount, 0);
   return parts.length && Math.abs(sum - amount) < 0.005 ? parts : null;
