@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
+import { CASH_LINES, VAT_LINE, cashLineClassifier, isStaffRefund, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
@@ -1725,7 +1725,7 @@ export default function SalesReportsPage() {
   const { data: gmFinancing = [] } = useQuery({
     queryKey: ['group-monthly', 'financing'], enabled: groupMonthlyOn,
     queryFn: () => fetchAllRows('cashflow_transactions',
-      'id,date,description,amount_cents,direction,category,counterparty,bill_id', 'id'),
+      'id,date,description,amount_cents,direction,category,counterparty,bill_id,outgoing_bill_id', 'id'),
   });
   /* The bills behind the payments: they decide which cost line a payment is. */
   const { data: gmCashBills } = useQuery({
@@ -1910,12 +1910,14 @@ export default function SalesReportsPage() {
         value -= vatPart;
         if (value < 0.005) continue;
       }
-      if (!isIn) {
-        operating[month] = (operating[month] ?? 0) - value;
+      /* Sick pay coming back from the Krankenkassen lowers the staff costs. */
+      const sign = isIn ? 1 : -1;
+      if (!isIn || isStaffRefund(t as unknown as CashTx)) {
+        operating[month] = (operating[month] ?? 0) + sign * value;
         for (const p of parts) {
           if (p.line === VAT_LINE) continue;
           const line = (lines[p.line] ??= {});
-          line[month] = (line[month] ?? 0) - p.amount;
+          line[month] = (line[month] ?? 0) + sign * p.amount;
         }
         continue;
       }
@@ -8498,6 +8500,7 @@ export default function SalesReportsPage() {
                 const isFin = FINANCING.test(narrative) || t.category === 'C - Financing';
                 const isIn = t.direction === 'in';
                 const where = isFin ? 'financing'
+                  : isStaffRefund(t as unknown as CashTx) ? 'operating'
                   : isIn ? (String(t.category ?? '').startsWith('S - ') ? 'sales' : 'otherIncome')
                   : 'operating';
                 return (costLine ? where === 'operating' : bucket === 'vat' ? !isFin : where === bucket)
@@ -8546,7 +8549,10 @@ export default function SalesReportsPage() {
               }
               const by = new Map<string, { net: number; bills: number; name: string }>();
               for (const t of hits) {
-                const name = String(t.counterparty ?? '—').trim() || '—';
+                /* What came back stands apart from what was paid, or the
+                   Krankenkassen's sick pay would vanish inside their contributions. */
+                const name = (isStaffRefund(t as unknown as CashTx) ? 'Erstattung · ' : '')
+                  + (String(t.counterparty ?? '—').trim() || '—');
                 const cur = by.get(name.toLowerCase()) ?? { net: 0, bills: 0, name };
                 cur.net += value(t);
                 cur.bills += 1;
@@ -9146,6 +9152,7 @@ export default function SalesReportsPage() {
                   category. They are payments including VAT in the month they left the account, so they differ from
                   the P&amp;L, which is net and by invoice month. VAT paid to or refunded by the tax office
                   is not a cost: it adjusts sales. The Lohnsteuer part of the same debit counts to staff costs.
+                  {' '}Sick pay (U1/U2) and contributions refunded by the Krankenkassen are deducted from staff costs.
                   {' '}Every line carries its own sign: money in positive, money out negative, so the
                   movement is simply their sum.
                   {' '}Wolt and PayPal both withhold their lending from the payout, so that money never

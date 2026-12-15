@@ -63,6 +63,7 @@ const GO_BETWEEN = /paypal|amazon|otto payments|klarna|sparkasse/i;
 export type CashTx = {
   id: string; counterparty: string | null; description: string | null;
   category: string | null; amount_cents: number; direction: string; bill_id: string | null;
+  outgoing_bill_id?: string | null;
 };
 export type CashBill = { id: string; category: string | null; supplier_name: string | null; gross_amount: number | null };
 export type CashLink = { transaction_id: string; bill_id: string };
@@ -86,6 +87,21 @@ function taxParts(description: string, amount: number): CashPart[] | null {
   }
   const sum = parts.reduce((t, p) => t + p.amount, 0);
   return parts.length && Math.abs(sum - amount) < 0.005 ? parts : null;
+}
+
+/**
+ * Money back on staff costs: the Krankenkassen's U1/U2 sick pay and returned
+ * contributions, a Lohnsteuer refund, a public wage subsidy. It lowers what the
+ * staff cost and is neither income nor sales, whatever the booking is filed as.
+ * A Krankenkasse can also be a catering customer, so a payment of one of our
+ * own invoices never counts.
+ */
+export function isStaffRefund(t: CashTx): boolean {
+  if (t.direction !== 'in' || t.outgoing_bill_id) return false;
+  const category = String(t.category ?? '');
+  if (category === 'C - Personnel') return true;
+  return PAYROLL_PAYEE.test(String(t.counterparty ?? ''))
+    && !/^S - (In House|Delivery|Catering)|^C - Financing/.test(category);
 }
 
 /** Builds the classifier for one set of bookings, bills and links. Amounts come back positive. */
@@ -128,6 +144,8 @@ export function cashLineClassifier(txs: CashTx[], bills: CashBill[], links: Cash
       const parts = taxParts(what, amount);
       if (parts) return parts;
     }
+
+    if (isStaffRefund(t)) return whole('staff');
 
     const own = linked.get(t.id);
     if (own) {
