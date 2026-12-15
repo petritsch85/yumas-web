@@ -35,7 +35,9 @@ export async function POST(req: NextRequest) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let journal;
   try {
-    const pdf = await getDocumentProxy(bytes);
+    /* A copy: pdf.js takes the buffer it is given with it, and the upload below
+       then stored an empty file — all ten journals up to 10/2026 were 0 bytes. */
+    const pdf = await getDocumentProxy(bytes.slice());
     const { text } = await extractText(pdf, { mergePages: true });
     journal = parseFibuJournal(String(text), file.name);
   } catch (e) {
