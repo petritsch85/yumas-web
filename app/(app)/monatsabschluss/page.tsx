@@ -114,8 +114,9 @@ export default function MonatsabschlussPage() {
    * limit, and one that fails does not take the rest with it.
    */
   const [progress, setProgress] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   async function uploadMany(kind: string, files: File[]) {
-    setBusy(kind); setError(null);
+    setBusy(kind); setError(null); setNotice(null);
     try {
       const pdfs: File[] = [];
       for (const f of files) {
@@ -132,6 +133,7 @@ export default function MonatsabschlussPage() {
         }
       }
       const failed: string[] = [];
+      let added = 0;
       for (const [i, pdf] of pdfs.entries()) {
         setProgress(`${i + 1} / ${pdfs.length}`);
         const body = new FormData();
@@ -139,7 +141,23 @@ export default function MonatsabschlussPage() {
         body.append('kind', kind);
         body.append('month', month);
         const r = await fetch('/api/month-folder/upload', { method: 'POST', body });
-        if (!r.ok) failed.push(`${pdf.name}: ${(await r.json().catch(() => ({}))).error ?? r.status}`);
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) failed.push(`${pdf.name}: ${j.error ?? r.status}`);
+        else if (j.bookings?.error) failed.push(`${pdf.name} abgelegt, Buchungen nicht übernommen: ${j.bookings.error}`);
+        else added += j.bookings?.added ?? 0;
+      }
+      /* The statement's payments are in the ledger now: check the bills against them. */
+      if (kind === 'kontoauszug' && failed.length < pdfs.length) {
+        setNotice(`${added} Buchungen übernommen · Rechnungen werden zugeordnet…`);
+        const r = await fetch('/api/cashflow/auto-match', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apply: true, exact: true }),
+        });
+        const j = await r.json().catch(() => ({}));
+        setNotice(r.ok
+          ? `${added} Buchungen übernommen · ${j.applied ?? 0} Eingangs- und ${j.appliedOutgoing ?? 0} Ausgangsrechnungen zugeordnet`
+          : `${added} Buchungen übernommen · Zuordnung fehlgeschlagen, läuft heute Nacht automatisch`);
+        qc.invalidateQueries({ queryKey: ['cashflow-tx'] });
+        qc.invalidateQueries({ queryKey: ['cashflow-aggregate'] });
       }
       await qc.invalidateQueries({ queryKey: ['month-folder', month] });
       if (failed.length) setError(`${failed.length} von ${pdfs.length} nicht hochgeladen — ${failed.slice(0, 3).join('; ')}`);
@@ -243,7 +261,7 @@ export default function MonatsabschlussPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <select value={month} onChange={e => setMonth(e.target.value)}
+          <select value={month} onChange={e => { setMonth(e.target.value); setNotice(null); }}
             className="border border-gray-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white">
             {months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
           </select>
@@ -268,6 +286,10 @@ export default function MonatsabschlussPage() {
       </div>
       {checkout && (
         <div className="mb-3 px-3 py-2 rounded-lg bg-gray-50 border border-gray-200 text-xs text-gray-700 tabular-nums">{checkout}</div>
+      )}
+
+      {notice && (
+        <div className="mb-3 px-3 py-2 rounded-lg bg-green-50 border border-green-200 text-xs text-green-800">{notice}</div>
       )}
 
       {error && (

@@ -161,9 +161,12 @@ async function fetchAll(buildQuery: (page: number, pageSize: number) => any): Pr
   return all;
 }
 
+export const maxDuration = 300;
+
+// POST { apply: true, exact: true } → apply only what needs nobody's judgement
 // POST { apply: false } → preview; POST { apply: true } → apply
 export async function POST(req: NextRequest) {
-  const { apply, only, unlink } = await req.json();
+  const { apply, only, unlink, exact } = await req.json();
   /* Which payments to settle. The matching itself always runs in full and on
      the server, so the browser only ever chooses among proposals it was shown;
      it never says what a proposal contains. Omitting the list applies all. */
@@ -966,11 +969,15 @@ export async function POST(req: NextRequest) {
   // 5. Apply matches
   const errors: string[] = [];
   const applyBills = picked(matches);
-  const applyWolt = picked(woltMatches);
-  const applyLieferando = picked(lieferandoMatches);
-  const applyReference = picked(referenceMatches);
-  const applyOutgoing = picked(outgoingMatches);
-  const applyInstalments = picked(instalmentMatches);
+  /* `exact` is what runs unattended — at night and after a Kontoauszug is filed:
+     bills, and customers who quote our invoice number and pay it to the cent.
+     The rest waits on the Cash Flow page for a person to tick. */
+  const applyWolt = exact ? [] : picked(woltMatches);
+  const applyLieferando = exact ? [] : picked(lieferandoMatches);
+  const applyReference = exact ? [] : picked(referenceMatches);
+  const applyOutgoing = picked(outgoingMatches)
+    .filter(o => !exact || (o.via === 'invoice' && o.confident && Math.abs(o.delta) < 0.005));
+  const applyInstalments = exact ? [] : picked(instalmentMatches);
 
   for (const m of applyBills) {
     // One transfer for several bills is recorded as links, the way the Cash Flow page does it

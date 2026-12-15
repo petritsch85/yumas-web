@@ -22,9 +22,14 @@ type Entry = { date: string; kind: string; text: string; amount: number };
  * POST with the PDF to preview; add ?apply=1 to carry the changes out. The
  * preview and the application run the same comparison, so nothing is applied
  * that was not shown.
+ *
+ * ?apply=add only adds what the ledger lacks — never removes or redates — and
+ * does not file the PDF: the Monatsabschluss calls it once it has filed the
+ * statement itself.
  */
 export async function POST(req: NextRequest) {
-  const apply = req.nextUrl.searchParams.get('apply') === '1';
+  const addOnly = req.nextUrl.searchParams.get('apply') === 'add';
+  const apply = addOnly || req.nextUrl.searchParams.get('apply') === '1';
 
   const form = await req.formData().catch(() => null);
   const file = form?.get('file');
@@ -67,7 +72,7 @@ export async function POST(req: NextRequest) {
    * that already reconciles has nothing to apply, so September would never
    * have been filed at all — which is exactly the month being closed.
    */
-  if (from) {
+  if (from && !addOnly) {
     const month = from.slice(0, 7);
     const path = `monatsabschluss/${month}/kontoauszug_${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const stored = await admin.storage.from('cashflow-files')
@@ -189,11 +194,11 @@ export async function POST(req: NextRequest) {
 
   if (!apply) return NextResponse.json(result);
 
-  for (const x of redate) {
+  for (const x of addOnly ? [] : redate) {
     const { error } = await admin.from('cashflow_transactions').update({ date: x.to }).eq('id', x.row.id);
     if (error) return NextResponse.json({ ...result, error: error.message }, { status: 500 });
   }
-  if (remove.length) {
+  if (remove.length && !addOnly) {
     const { error } = await admin.from('cashflow_transactions').delete().in('id', remove.map(r => r.id));
     if (error) return NextResponse.json({ ...result, error: error.message }, { status: 500 });
   }

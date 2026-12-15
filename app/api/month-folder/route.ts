@@ -340,12 +340,40 @@ async function gapsFor(admin: Admin, month: string, order: Map<string, Booking>)
   );
 }
 
+/**
+ * Bookings on the month's statements that the Cash Flow does not have.
+ *
+ * No payment in the ledger means no payment without an invoice either: November
+ * showed every invoice position as complete because not one of its 444 bookings
+ * had been imported.
+ */
+async function notInLedger(admin: Admin, month: string, statements: MonthStatement[]): Promise<number> {
+  const { from, to } = monthRange(month);
+  const tx = await page<Record<string, unknown>>((a, b) => admin.from('cashflow_transactions')
+    .select('id,direction,amount_cents').gte('date', from).lte('date', to).order('id').range(a, b));
+  const have = new Map<number, number>();
+  for (const t of tx) {
+    const c = (t.direction === 'in' ? 1 : -1) * Math.abs(Number(t.amount_cents ?? 0));
+    have.set(c, (have.get(c) ?? 0) + 1);
+  }
+  let missing = 0;
+  for (const e of statements.flatMap(s => s.parsed?.entries ?? [])) {
+    if (e.date < from || e.date > to) continue;
+    const c = Math.round(e.amount * 100), n = have.get(c) ?? 0;
+    if (n > 0) have.set(c, n - 1); else missing++;
+  }
+  return missing;
+}
+
 async function statuses(admin: Admin, month: string): Promise<(ItemStatus & { docs: Doc[]; gaps?: Gap[] })[]> {
   const [statements, keys, paypalKeys] = await Promise.all([
     monthStatements(admin, month), paymentKeys(admin), paypalBookings(admin)]);
   const order = bookingOrder(statements);
   const statementMissing = await statementGap(admin, month, statements);
   const allGaps = await gapsFor(admin, month, order);
+  const unbooked = statements.length ? await notInLedger(admin, month, statements) : 0;
+  const unchecked = unbooked
+    ? `${unbooked} Buchungen des Kontoauszugs fehlen im Cash Flow — so lange ist der Abgleich nicht möglich` : undefined;
   /* A PayPal purchase with no invoice belongs to the PayPal position, not the
      general one, so each is chased where it will be filed. */
   const isPaypalGap = (g: Gap) => /paypal/i.test(g.counterparty);
@@ -362,7 +390,8 @@ async function statuses(admin: Admin, month: string): Promise<(ItemStatus & { do
       : await gather(admin, item.key, month, order, keys, paypalKeys);
     const unplaced = docs.filter(d => d.seq === undefined).length;
     out.push({
-      item, count: docs.length, missingFiles, incomplete, docs,
+      item, count: docs.length, missingFiles, docs,
+      incomplete: incomplete ?? (item.source === 'collected' ? unchecked : undefined),
       gaps: item.key === 'eingangsrechnungen' ? gaps
         : item.key === 'paypal_einkaeufe' ? paypalGaps : undefined,
       detail: detail && item.key === 'ausgangsrechnungen'

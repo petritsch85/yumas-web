@@ -11,9 +11,10 @@ import { parseTgtgStatement } from '@/lib/tgtg-statement';
 import { importTgtgMonth } from '@/lib/tgtg-import';
 import { readStatement, type ParsedStatement } from '@/lib/month-statements';
 import { sameStatement } from '@/lib/statement-chain';
+import { POST as settleStatement } from '@/app/api/cashflow/statement/route';
 import { parsePluxeeStatement, linkPluxeeStatement, type PluxeeStatement } from '@/lib/pluxee-statement';
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 /**
  * Filing a monthly statement against its month.
@@ -273,10 +274,25 @@ async function fileDocument(
     if (saved?.id) pluxeeResult = await linkPluxeeStatement(admin, saved.id as string, pluxee);
   }
 
+  /* Its bookings go into the Cash Flow in the same step: the bills can only be
+     checked against payments the ledger has, and November's statements were
+     filed here while the ledger had none of it. */
+  let bookings: { added: number } | { error: string } | null = null;
+  if (kind === 'kontoauszug' && statement) {
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      const r = await (await settleStatement(new NextRequest('http://internal/api/cashflow/statement?apply=add', { method: 'POST', body }))).json();
+      bookings = r.error ? { error: String(r.error) } : { added: Number(r.added ?? 0) };
+    } catch (e) {
+      bookings = { error: e instanceof Error ? e.message : 'Import fehlgeschlagen' };
+    }
+  }
+
   if (superseded.length) {
     await admin.storage.from('cashflow-files').remove(superseded).catch(() => {});
   }
-  return { ok: true, status: 200, body: { ok: true, filename: file.name, amex: amexResult, pluxee: pluxeeResult } };
+  return { ok: true, status: 200, body: { ok: true, filename: file.name, amex: amexResult, pluxee: pluxeeResult, bookings } };
 }
 
 export async function DELETE(req: NextRequest) {

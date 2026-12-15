@@ -4,15 +4,17 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { relinkAmexStatements } from '@/lib/amex-file';
 import { unlockStoredBill } from '@/lib/pdf-unlock';
 
+export const maxDuration = 300;
+
 /**
  * Vercel cron, every night (vercel.json): link incoming bills to the payments
  * that settled them, without anyone pressing "Auto-match" on the Cash Flow page.
  *
- * Only the bill matches are applied — the ones the matcher makes where nothing
+ * Only the exact matches are applied — the ones the matcher makes where nothing
  * else is possible: the invoice number quoted, or the amount to the cent with
- * one supplier beyond doubt and no rival on either side. Wolt periods,
- * part-payments, customer payments and anything flagged as suspect stay on the
- * Cash Flow page for a person to tick, as before.
+ * one supplier beyond doubt and no rival on either side, and customers who quote
+ * our invoice number and pay it exactly. Wolt periods, part-payments and
+ * anything flagged as suspect stay on the Cash Flow page for a person to tick.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
@@ -35,11 +37,8 @@ export async function GET(req: NextRequest) {
     for (const b of recent ?? []) if (await unlockStoredBill(admin, String(b.file_path)).catch(() => false)) unlocked++;
   } catch { /* the matching below still runs */ }
   try {
-    const preview = await (await call({ apply: false })).json() as { matches?: { txId: string }[]; error?: string };
-    if (preview.error) throw new Error(preview.error);
-    const only = (preview.matches ?? []).map(m => m.txId);
-    if (!only.length) return NextResponse.json({ applied: 0, amexLinked, unlocked });
-    const result = await (await call({ apply: true, only })).json();
+    const result = await (await call({ apply: true, exact: true })).json();
+    if (result.error) throw new Error(result.error);
     return NextResponse.json({ ...result, amexLinked, unlocked });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'failed' }, { status: 500 });
