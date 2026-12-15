@@ -60,6 +60,7 @@
       "training": "Formación",
       "healthSafety": "Salud y Seguridad",
       "plReports": "Informes P&G",
+      "todo": "To Do",
       "monthClose": "Cierre mensual",
       "eventContacts": "Contactos de eventos",
       "cashFlowCheck": "Control de Caja",
@@ -100,6 +101,7 @@
     }
   },
   "topbar": {
+    "todo": "To Do",
     "dashboard": "Panel",
     "rawMaterials": "Materias Primas",
     "semiFinished": "Productos Semielaborados",

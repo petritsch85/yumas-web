@@ -43,6 +43,7 @@ import {
   ShoppingBag,
   SearchX,
   CalendarCheck,
+  ListTodo,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase-browser';
 import { Bell, BellOff } from 'lucide-react';
@@ -83,6 +84,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { labelKey: 'sidebar.nav.dashboard', href: '/', icon: LayoutDashboard },
       { labelKey: 'sidebar.nav.chat', href: '/chat', icon: MessageCircle },
+      { labelKey: 'sidebar.nav.todo', href: '/todo', icon: ListTodo, adminOnly: true },
     ],
   },
   {

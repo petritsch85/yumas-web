@@ -11,6 +11,7 @@ import type { Lang } from '@/lib/i18n';
 function getTitleKey(pathname: string): string {
   const exact: Record<string, string> = {
     '/':                          'topbar.dashboard',
+    '/todo':                      'topbar.todo',
     '/products/raw-materials':    'topbar.rawMaterials',
     '/products/semi-finished':    'topbar.semiFinished',
     '/products/finished':         'topbar.finishedGoods',

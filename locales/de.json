@@ -62,6 +62,7 @@
       "training": "Schulung",
       "healthSafety": "Gesundheit & Sicherheit",
       "plReports": "G&V Berichte",
+      "todo": "To Do",
       "monthClose": "Monatsabschluss",
       "eventContacts": "Event-Kontakte",
       "cashFlowCheck": "Liquiditätscheck",
@@ -104,6 +105,7 @@
     }
   },
   "topbar": {
+    "todo": "To Do",
     "dashboard": "Dashboard",
     "rawMaterials": "Rohstoffe",
     "semiFinished": "Rezepte",
