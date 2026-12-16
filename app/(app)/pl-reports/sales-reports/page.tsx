@@ -3670,15 +3670,47 @@ export default function SalesReportsPage() {
   /** Every set that parsed cleanly, in period order. */
   const woltImportable = useMemo(() => woltSets.filter(s => !s.error && s.data), [woltSets]);
 
-  /** Days no uploaded period covers, and days two periods both claim. */
-  const woltCoverage = useMemo<WoltCoverageIssue[]>(() => findCoverageIssues(
-    woltImportable.map(s => ({
-      source:       s.source,
-      locationName: s.locationName ?? '—',
-      start:        s.data!.periodStart,
-      end:          s.data!.periodEnd,
-    })),
-  ), [woltImportable]);
+  /** The saved periods around the uploaded ones, so a set imported earlier is not reported as missing. */
+  const woltSpan = useMemo(() => {
+    if (woltImportable.length === 0) return null;
+    const starts = woltImportable.map(s => s.data!.periodStart).sort();
+    const ends   = woltImportable.map(s => s.data!.periodEnd).sort();
+    const from = new Date(Date.parse(starts[0]) - 15 * 86_400_000).toISOString().slice(0, 10);
+    return { from, to: ends[ends.length - 1] };
+  }, [woltImportable]);
+  const { data: woltSavedAround } = useQuery({
+    queryKey: ['wolt-periods', 'coverage', woltSpan?.from, woltSpan?.to],
+    enabled: !!woltSpan,
+    staleTime: 0,
+    queryFn: async () => {
+      const all: { location_id: string; invoice_number: string; period_start: string; period_end: string }[] = [];
+      for (let pg = 0; ; pg++) {
+        const { data, error } = await supabase.from('wolt_periods')
+          .select('location_id,invoice_number,period_start,period_end')
+          .gte('period_end', woltSpan!.from).lte('period_start', woltSpan!.to)
+          .order('id').range(pg * 1000, pg * 1000 + 999);
+        if (error) throw error;
+        all.push(...(data ?? []));
+        if ((data ?? []).length < 1000) return all;
+      }
+    },
+  });
+
+  /** Days neither an uploaded nor a saved period covers, and days two periods both claim. */
+  const woltCoverage = useMemo<WoltCoverageIssue[]>(() => {
+    if (!woltSavedAround) return [];   // nothing can be called missing before the saved ones are known
+    const names    = new Map(woltImportable.map(s => [s.locationId, s.locationName ?? '—']));
+    const uploaded = new Set(woltImportable.map(s => `${s.locationId}|${s.data!.periodStart}|${s.data!.periodEnd}`));
+    return findCoverageIssues([
+      ...woltImportable.map(s => ({
+        source: s.source, locationName: s.locationName ?? '—', start: s.data!.periodStart, end: s.data!.periodEnd,
+      })),
+      // A saved period uploaded again replaces itself; it is not an overlap.
+      ...woltSavedAround
+        .filter(p => names.has(p.location_id) && !uploaded.has(`${p.location_id}|${p.period_start}|${p.period_end}`))
+        .map(p => ({ source: p.invoice_number, locationName: names.get(p.location_id)!, start: p.period_start, end: p.period_end })),
+    ]);
+  }, [woltImportable, woltSavedAround]);
 
   /**
    * Saves every set that passed its checks.
