@@ -7268,6 +7268,18 @@ export default function SalesReportsPage() {
                       })();
 
 
+                      // A week's figure per guest is its sales over its guests, so a day counts
+                      // by how many guests it had — not every day the same.
+                      const perGuestAvg = (days: { value: number; guests: number }[]): number | null => {
+                        if (days.length === 0) return null;
+                        const guests = days.reduce((t, d) => t + d.guests, 0);
+                        return guests > 0
+                          ? days.reduce((t, d) => t + d.value * d.guests, 0) / guests
+                          : days.reduce((t, d) => t + d.value, 0) / days.length;
+                      };
+                      const guestsOn = (shift: 'lunch' | 'dinner' | undefined, dk: string) =>
+                        (shift === 'dinner' ? dinnerGuestsMap : lunchGuestsMap)[dk] ?? 0;
+
                       const metricRow = (label: string, valMap: Record<string, number>, qVal: number | null, format: 'count' | 'currency' = 'count', shift?: 'lunch' | 'dinner') => (
                         <tr key={label} className="border-b border-gray-100 hover:bg-gray-50/60 group" style={{ backgroundColor:'#f8fafc' }}>
                           <td className="sticky left-0 z-10 px-4 py-1 whitespace-nowrap border-r border-gray-100 bg-[#f8fafc] group-hover:bg-gray-50 transition-colors text-[11px] text-gray-400 italic">{label}</td>
@@ -7282,10 +7294,10 @@ export default function SalesReportsPage() {
                                 </td>
                               );
                             } else {
-                              const wVals = col.wDateKeys.map(k => valMap[k] ?? null).filter((v): v is number => v !== null && v > 0);
+                              const wKeys = col.wDateKeys.filter(k => valMap[k] != null);
                               const wVal  = format === 'count'
-                                ? wVals.reduce((s, v) => s + v, 0)
-                                : wVals.length > 0 ? wVals.reduce((s, v) => s + v, 0) / wVals.length : 0;
+                                ? wKeys.reduce((s, k) => s + valMap[k], 0)
+                                : perGuestAvg(wKeys.map(k => ({ value: valMap[k], guests: guestsOn(shift, k) }))) ?? 0;
                               return (
                                 <td key={ci} className="py-1 text-right tabular-nums text-[11px]" style={{ paddingLeft:4, paddingRight:6, backgroundColor:'#fffbeb', borderLeft:'1px solid #fde68a', borderRight:'1px solid #fde68a' }}>
                                   {wVal > 0
@@ -7427,10 +7439,13 @@ export default function SalesReportsPage() {
                                   </td>
                                 );
                               } else {
-                                const actualVals = col.wDateKeys.map(k => actualMap[k]).filter((v): v is number => v != null && v > 0);
-                                const fcstVals   = col.wDateKeys.filter(k => k >= todayKey && !actualMap[k] && !closureSet.has(`${shift}:${k}`)).map(k => dailyFcstMap[`${shift}:${k}`]?.spend_per_guest ?? defaultSpend).filter((v): v is number => v != null);
-                                const allVals    = [...actualVals, ...fcstVals];
-                                const avg        = allVals.length > 0 ? allVals.reduce((a, b) => a + b, 0) / allVals.length : null;
+                                const fcstGuests = shift === 'lunch' ? lunchFcstSettings : dinnerFcstSettings;
+                                const actualVals = col.wDateKeys.filter(k => actualMap[k] > 0).map(k => ({ value: actualMap[k], guests: guestsOn(shift, k) }));
+                                const fcstVals   = col.wDateKeys.filter(k => k >= todayKey && !actualMap[k] && !closureSet.has(`${shift}:${k}`)).map(k => {
+                                  const f = dailyFcstMap[`${shift}:${k}`];
+                                  return { value: f?.spend_per_guest ?? defaultSpend, guests: f?.est_guests ?? getDowGuests(fcstGuests, k) ?? 0 };
+                                }).filter((d): d is { value: number; guests: number } => d.value != null);
+                                const avg        = perGuestAvg([...actualVals, ...fcstVals]);
                                 return (
                                   <td key={ci} className="py-1 text-right tabular-nums text-[11px]" style={{ paddingLeft:4, paddingRight:6, backgroundColor:'#fffbeb', borderLeft:'1px solid #fde68a', borderRight:'1px solid #fde68a' }}>
                                     {avg != null ? <span className="text-gray-500">{fmtPG(avg)}</span> : <span className="text-gray-200">—</span>}
