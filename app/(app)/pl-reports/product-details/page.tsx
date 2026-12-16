@@ -286,7 +286,7 @@ export default function ProductDetailsPage() {
       vat_rate:         d.vat === '19' ? 0.19 : 0.07,
       menu_category:    d.category,
       occasion:         d.occasion,
-      guest_multiplier: parseInt(d.guest_multiplier) || 0,
+      guest_multiplier: parseFloat(d.guest_multiplier) || 0,
       is_active:        true,
       is_purchasable:   false,
       is_produced:      false,
@@ -312,7 +312,7 @@ export default function ProductDetailsPage() {
         vat_rate:         d.vat === '19' ? 0.19 : 0.07,
         menu_category:    d.category,
         occasion:         d.occasion,
-        guest_multiplier: parseInt(d.guest_multiplier) || 0,
+        guest_multiplier: parseFloat(d.guest_multiplier) || 0,
         is_active:        true,
         is_purchasable:   false,
         is_produced:      false,
@@ -700,7 +700,7 @@ export default function ProductDetailsPage() {
                               <span className="text-xs text-gray-500">{d.guest_multiplier}</span>
                             ) : (
                               <input
-                                type="number" min="0" max="10" step="1"
+                                type="number" min="0" max="10" step="0.5"
                                 value={d.guest_multiplier}
                                 onChange={e => setDraft(p.product_name, { guest_multiplier: e.target.value })}
                                 className="border border-gray-200 rounded-lg px-2 py-1 text-xs w-14 text-center focus:outline-none focus:ring-1 focus:ring-[#1B5E20]/40"
