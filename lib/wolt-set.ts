@@ -15,7 +15,7 @@ import type { WoltServicesData } from './wolt-services';
 
 export interface WoltSetFile {
   name: string;
-  kind: 'invoice' | 'sales_report' | 'netting_report' | 'wolt_invoice' | 'payout_report' | 'unknown';
+  kind: 'invoice' | 'sales_report' | 'netting_report' | 'wolt_invoice' | 'payout_report' | 'credit_note' | 'unknown';
 }
 
 export interface WoltSetResult {

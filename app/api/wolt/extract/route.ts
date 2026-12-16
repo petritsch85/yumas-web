@@ -6,7 +6,7 @@ import { parseWoltInvoice, WoltParseError } from '@/lib/wolt-invoice';
 import { parseWoltSalesReport, parseWoltDeductions, aggregateWoltShifts, WoltSalesParseError } from '@/lib/wolt-sales-report';
 import { buildWoltServices, WoltServicesParseError } from '@/lib/wolt-services';
 import { matchLocation, ordersMatchPeriod } from '@/lib/wolt-set';
-import { isPayoutReport, parseWoltPayoutReport, parseWoltFeeInvoice, toInvoiceShape } from '@/lib/wolt-payout';
+import { isCreditNote, isPayoutReport, parseWoltCreditNote, parseWoltPayoutReport, parseWoltFeeInvoice, toInvoiceShape } from '@/lib/wolt-payout';
 import type { WoltSetFile, WoltSetResult } from '@/lib/wolt-set';
 import { buildShiftClosedChecker } from '@/lib/opening-hours';
 import type { ClosedWeekdayRow, ClosureRow, ShiftType } from '@/lib/opening-hours';
@@ -27,6 +27,7 @@ const kindOf = (text: string): WoltSetFile['kind'] =>
   : /Umsatzbericht/i.test(text)                        ? 'sales_report'
   : /Übersicht Umsätze und Auszahlungen/i.test(text)   ? 'netting_report'
   : isPayoutReport(text)                               ? 'payout_report'
+  : isCreditNote(text)                                 ? 'credit_note'
   : /Wolt Rechnung|Wolt Provision/i.test(text)         ? 'wolt_invoice'
   : 'unknown';
 
@@ -131,6 +132,25 @@ export async function POST(req: Request) {
   }
 
   sets.sort((a, b) => (a.data?.periodStart ?? '').localeCompare(b.data?.periodStart ?? ''));
+
+  // Wolt has paid the same month's refund twice (October 2026, in November and
+  // again in December). It is stored once per month, so say when that happens.
+  if (sets.some(s => s.monthCredits?.length)) {
+    const { data: stored } = await admin.from('wolt_month_credits').select('location_id,month,label,source_invoice');
+    const seen = new Map((stored ?? []).map(c => [`${c.location_id}|${c.month}|${c.label}`, String(c.source_invoice)]));
+    for (const set of sets) {
+      for (const c of set.monthCredits ?? []) {
+        const key = `${set.locationId}|${c.month}|${c.label}`;
+        const earlier = seen.get(key);
+        if (earlier && earlier !== c.sourceInvoice) {
+          set.warnings.push(
+            `"${c.label}" (${c.net.toFixed(2)} net) was already credited on ${earlier}. It is counted once in the P&L; Wolt may have paid it twice.`,
+          );
+        }
+        if (!earlier) seen.set(key, c.sourceInvoice);
+      }
+    }
+  }
   return NextResponse.json({ sets });
 }
 
@@ -172,6 +192,26 @@ function buildSelfDeliverySet(
     // not commissioned, and deliberately kept out of every reported line.
     serviceFeePassThrough = payout.serviceFeeNet;
     monthCredits = fees.credits.map(x => ({ ...x, sourceInvoice: fees.invoiceNumber }));
+
+    // A separate credit note carries the monthly refunds instead.
+    const notes = docs.filter(d => d.kind === 'credit_note').map(d => parseWoltCreditNote(d.text));
+    for (const note of notes) {
+      for (const x of note.credits) {
+        const same = monthCredits.find(y => y.month === x.month && y.label === x.label);
+        if (same) same.net = Math.round((same.net + x.net) * 100) / 100;
+        else monthCredits.push({ ...x, sourceInvoice: note.number });
+      }
+      if (Math.abs(note.otherNet) >= 0.005) {
+        warnings.push(`Wolt's credit note ${note.number} carries ${note.otherNet.toFixed(2)} that is not a monthly refund; it is shown in none of the lines.`);
+      }
+    }
+    const credited = notes.reduce((t, n) => t + n.totalGross, 0);
+    if (Math.abs(credited - payout.creditNoteGross) >= 0.005) {
+      warnings.push(
+        `The payout report states a Wolt credit of ${payout.creditNoteGross.toFixed(2)}, but the credit notes in this set ` +
+        `come to ${credited.toFixed(2)}. Drop the complete zip so that the credit reaches the P&L.`,
+      );
+    }
     if (Math.abs(fees.otherNet) >= 0.005) {
       warnings.push(
         `Wolt's invoice carries ${fees.otherNet.toFixed(2)} that is neither commission, ` +
@@ -318,6 +358,10 @@ function buildSet(
   // What Wolt charges back — advertising and fees.
   const nettingDoc = docs.find(d => d.kind === 'netting_report');
   const woltInvDoc = docs.find(d => d.kind === 'wolt_invoice');
+  // Not seen on this contract so far; say so rather than drop it unnoticed.
+  if (docs.some(d => d.kind === 'credit_note')) {
+    warnings.push('This set contains a Wolt credit note, which is not reflected in the figures below.');
+  }
   let services = null;
   if (nettingDoc || woltInvDoc) {
     try {

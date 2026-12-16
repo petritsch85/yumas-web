@@ -61,12 +61,17 @@ export async function woltSummaries(admin: SupabaseClient, month: string): Promi
         && Number(c.amount_cents) === Math.round(payout * 100) && String(c.date) >= pt);
       if (hits.length >= 1) { used.add(String(hits[0].id)); bankDate = de(String(hits[0].date)); }
     }
-    const feeSplit = Object.values(fee?.split ?? {});
+    // A credit note takes back part of the fees, and the input VAT on them.
+    const notes = docs.filter(x => x.type === 'credit_note');
+    const feeSplit = [
+      ...Object.values(fee?.split ?? {}),
+      ...notes.flatMap(n => Object.values(n.split)).map(v => ({ net: -Math.abs(v.net), vat: -Math.abs(v.vat) })),
+    ];
     const row = {
       sort: pf ?? '9999',
       period: pf && pt ? `${de(pf).slice(0, 6)} – ${de(pt)}` : '—',
       salesDoc: sales?.type === 'self_billing' ? (sales.invoiceNumber ?? '—') : sales ? 'Auszahlungsbericht' : '—',
-      feeDoc: fee?.invoiceNumber ?? null,
+      feeDoc: [fee?.invoiceNumber, ...notes.map(n => `abzgl. Gutschrift ${n.invoiceNumber ?? ''}`.trim())].filter(Boolean).join(' ') || null,
       sales: sales?.split ?? {},
       fees: { net: feeSplit.reduce((t, v) => t + v.net, 0), vat: feeSplit.reduce((t, v) => t + v.vat, 0) },
       capital: net?.capital ?? null,

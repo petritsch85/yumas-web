@@ -13,10 +13,11 @@
  * sales VAT appears only on the Auszahlungsbericht, so that one is printed.
  */
 
-export type WoltDocType = 'fee_invoice' | 'self_billing' | 'payout_report' | 'netting_report' | 'sales_report' | 'other';
+export type WoltDocType = 'fee_invoice' | 'self_billing' | 'payout_report' | 'netting_report' | 'sales_report' | 'credit_note' | 'other';
 
 export function woltDocType(filename: string): WoltDocType {
   const f = filename.toUpperCase();
+  if (/CREDIT_NOTE/.test(f)) return 'credit_note';
   if (/WOLT_TO_MERCHANT/.test(f)) return 'fee_invoice';
   if (/MERCHANT_TO_WOLT/.test(f)) return 'self_billing';
   if (/PAYOUT_REPORT/.test(f)) return 'payout_report';
@@ -62,7 +63,10 @@ export function parseWoltDoc(type: WoltDocType, raw: string): WoltDocFigures {
   const period = t.match(/Leistungszeitraum (\d{2}\.\d{2}\.\d{4}) - (\d{2}\.\d{2}\.\d{4})/);
   const out: WoltDocFigures = {
     type,
-    invoiceNumber: t.match(/Rechnungsnummer (DEU\/\d+\/HRB\w+\/\d+\/\d+)/)?.[1] ?? null,
+    invoiceNumber: t.match(type === 'credit_note'
+      ? /Gutschriftnummer (DEU\/\d+\/HRB\w+\/\d+\/\d+)/
+      : /Rechnungsnummer (DEU\/\d+\/HRB\w+\/\d+\/\d+)/)?.[1] 
+      ?? null,
     periodFrom: period ? iso(period[1]) : null,
     periodTo: period ? iso(period[2]) : null,
     split: {}, payout: null, capital: null,
@@ -73,7 +77,7 @@ export function parseWoltDoc(type: WoltDocType, raw: string): WoltDocFigures {
     for (const m of t.matchAll(new RegExp(String.raw`mit Umsatzsteuer (\d+\.\d+) % ${N} \d+\.\d+ ${N} ${N}`, 'g'))) {
       add(out.split, m[1], num(m[2]), num(m[3]));
     }
-  } else if (type === 'fee_invoice') {
+  } else if (type === 'fee_invoice' || type === 'credit_note') {
     /* Two layouts. The longer one closes with a VAT table before "Gesamtbetrag";
        the short one (advertising only) with a single "Summe net vat gross". */
     const table = t.match(new RegExp(String.raw`Summe \(inkl\. USt\)((?: \d+\.\d+ ${N} ${N} ${N})+) Gesamtbetrag`));

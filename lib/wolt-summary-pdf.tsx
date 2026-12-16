@@ -89,7 +89,7 @@ export async function renderWoltSummary(store: string, month: string, rows: Wolt
         ], s.total)}
         <Text style={s.note}>
           Umsätze aus den Selbstfakturierungen (§ 14 Abs. 2 Satz 4 UStG){store === 'Eschborn' ? ' bzw. aus dem Wolt-Auszahlungsbericht, da Wolt für Eschborn keine Selbstfakturierung ausstellt' : ''};
-          Gebühren und Vorsteuer aus den Rechnungen der Wolt Enterprises Deutschland GmbH. Die Rechnungen liegen
+          Gebühren und Vorsteuer aus den Rechnungen der Wolt Enterprises Deutschland GmbH, abzüglich ihrer Gutschriften. Die Rechnungen liegen
           hinter diesem Blatt. Netting- und Umsatzberichte (Einzelbestellungen) enthalten keine weiteren
           Steuerangaben; sie sind digital gespeichert und werden auf Anfrage nachgereicht.
           Bankeingang: Gutschrift von Wolt in Höhe der Auszahlung im Kontoauszug, wo eindeutig zuzuordnen.

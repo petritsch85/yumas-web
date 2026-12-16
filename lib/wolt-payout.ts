@@ -43,6 +43,12 @@ export interface WoltPayoutData {
   correctionsGross: number;
   /** Wolt's invoice to us for the period, including VAT. */
   woltInvoiceGross: number;
+  /**
+   * Wolt's separate credit note for the period, including VAT. Added to the
+   * payout; zero when there is none. Since December 2026 the monthly refunds
+   * arrive this way rather than as negative lines on the fee invoice.
+   */
+  creditNoteGross: number;
   /** What Wolt actually paid out. */
   payout: number;
 }
@@ -145,6 +151,7 @@ export function parseWoltPayoutReport(text: string): WoltPayoutData {
       return all.length === 0 ? 0 : parseGermanNumber(all[all.length - 1][1]);
     })(),
     woltInvoiceGross: Math.abs(optional(new RegExp(String.raw`Rechnung von Wolt an Händler gesamt\s+` + AMOUNT))),
+    creditNoteGross:  Math.abs(optional(new RegExp(String.raw`Gutschrift von Wolt an Händler gesamt\s+` + AMOUNT))),
     payout:           optional(new RegExp(String.raw`Zahlungsbetrag\s+` + AMOUNT)),
   };
 }
@@ -168,6 +175,71 @@ export function findRestaurant(...texts: (string | undefined)[]): string | null 
     if (inAddress) return inAddress[1].trim();
   }
   return null;
+}
+
+// Wolt writes the month in English on the fee invoice and in German on the
+// credit note. The label is always stored in English, so that the same refund
+// is recognised whichever document it came on.
+const MONTHS_EN = ['January','February','March','April','May','June',
+                   'July','August','September','October','November','December'];
+const MONTHS_DE = ['januar','februar','märz','april','mai','juni',
+                   'juli','august','september','oktober','november','dezember'];
+
+/**
+ * The monthly refunds on a fee invoice or a credit note:
+ * "Wolt+ Delivery Fee Refund - July 2026  1  -25,21  19.00%  -4,79  -30,00".
+ *
+ * Negative on an invoice, because it reduces what we owe; positive on a credit
+ * note. It is income either way, so it is stored positive.
+ */
+function parseMonthCredits(text: string): WoltMonthCredit[] {
+  const credits: WoltMonthCredit[] = [];
+  const creditRe = new RegExp(
+    String.raw`(Wolt\+ Delivery Fee Refund|Delivery Fee Refund)\s*[-–]\s*([A-Za-zä]+)\s+(\d{4})[^\n]*?\s` + AMOUNT,
+    'gi',
+  );
+  let c: RegExpExecArray | null;
+  while ((c = creditRe.exec(text)) !== null) {
+    const name = c[2].toLowerCase();
+    const monthIndex = Math.max(MONTHS_EN.findIndex(x => x.toLowerCase() === name), MONTHS_DE.indexOf(name));
+    if (monthIndex === -1) continue;
+    const month = `${c[3]}-${String(monthIndex + 1).padStart(2, '0')}-01`;
+    const label = `${c[1]} - ${MONTHS_EN[monthIndex]} ${c[3]}`;
+    const net   = Math.abs(parseGermanNumber(c[4]));
+    // Wolt may list the same refund more than once on one invoice; it is
+    // stored as one credit per month and label, so the lines are combined.
+    const same = credits.find(x => x.month === month && x.label === label);
+    if (same) same.net = round2(same.net + net);
+    else credits.push({ month, label, net });
+  }
+  return credits;
+}
+
+/** Wolt's separate credit note (Gutschrift) to us. */
+export interface WoltCreditNoteData {
+  number:   string;
+  totalNet: number;
+  totalGross: number;
+  credits:  WoltMonthCredit[];
+  /** What the note credits beyond the monthly refunds, net of VAT. */
+  otherNet: number;
+}
+
+/** True when this document is Wolt's credit note. */
+export const isCreditNote = (text: string) => /Gutschriftnummer\s+DEU\//i.test(text);
+
+export function parseWoltCreditNote(text: string): WoltCreditNoteData {
+  const number = need(text, /Gutschriftnummer\s+(DEU\/\S+)/, 'the credit note number');
+  // One line per VAT rate between the table's heading and "Gesamtbetrag".
+  const table = text.match(/MwSt\. % Summe \(ohne USt\) MwSt\. EUR Summe \(inkl\. USt\)([\s\S]*?)Gesamtbetrag/);
+  const lines = [...(table?.[1] ?? '').matchAll(new RegExp(String.raw`\d+[.,]\d+\s+` + AMOUNT + String.raw`\s+` + AMOUNT + String.raw`\s+` + AMOUNT, 'g'))];
+  if (lines.length === 0) throw new WoltParseError('Could not find the total of the Wolt credit note.');
+  const sum = (n: number) => round2(lines.reduce((t, l) => t + Math.abs(parseGermanNumber(l[n])), 0));
+  const credits = parseMonthCredits(text);
+  return {
+    number, totalNet: sum(1), totalGross: sum(3), credits,
+    otherNet: round2(sum(1) - credits.reduce((t, x) => t + x.net, 0)),
+  };
 }
 
 /**
@@ -208,29 +280,7 @@ export function parseWoltFeeInvoice(text: string, ...others: (string | undefined
   const provisionNet   = blockSum(/Wolt Provision/, 2);
   const platformFeeNet = blockSum(/Auftragsbezogene Gebühren/, 1);
 
-  // "Wolt+ Delivery Fee Refund - July 2026  1  -25,21  19.00%  -4,79  -30,00".
-  // Wolt names the month in English, and the amount is negative because it
-  // reduces what we owe — it is income, so it is stored positive.
-  const MONTHS = ['january','february','march','april','may','june',
-                  'july','august','september','october','november','december'];
-  const credits: WoltMonthCredit[] = [];
-  const creditRe = new RegExp(
-    String.raw`(Wolt\+ Delivery Fee Refund|Delivery Fee Refund)\s*[-–]\s*([A-Za-zä]+)\s+(\d{4})[^\n]*?\s` + AMOUNT,
-    'gi',
-  );
-  let c: RegExpExecArray | null;
-  while ((c = creditRe.exec(text)) !== null) {
-    const monthIndex = MONTHS.indexOf(c[2].toLowerCase());
-    if (monthIndex === -1) continue;
-    const month = `${c[3]}-${String(monthIndex + 1).padStart(2, '0')}-01`;
-    const label = `${c[1]} - ${c[2]} ${c[3]}`;
-    const net   = Math.abs(parseGermanNumber(c[4]));
-    // Wolt may list the same refund more than once on one invoice; it is
-    // stored as one credit per month and label, so the lines are combined.
-    const same = credits.find(x => x.month === month && x.label === label);
-    if (same) same.net = round2(same.net + net);
-    else credits.push({ month, label, net });
-  }
+  const credits = parseMonthCredits(text);
 
   const restaurant = findRestaurant(text, ...others);
   if (!restaurant) throw new WoltParseError('Could not find the restaurant this set belongs to.');
@@ -276,7 +326,7 @@ export function parseWoltFeeInvoice(text: string, ...others: (string | undefined
  * reported rather than buried in the commission rate.
  *
  * The check is the payout itself: goods plus services less Wolt's invoice must
- * equal what Wolt paid, all including VAT.
+ * equal what Wolt paid, all including VAT. A separate credit note adds to it.
  */
 export function toInvoiceShape(
   payout: WoltPayoutData,
@@ -295,7 +345,8 @@ export function toInvoiceShape(
   // — and Wolt adds it to the payout instead of deducting it.
   const invoiceSign = fees.totalNet < 0 ? -1 : 1;
   const expectedPayout = round2(
-    payout.goodsGross + payout.servicesGross + payout.correctionsGross - invoiceSign * payout.woltInvoiceGross,
+    payout.goodsGross + payout.servicesGross + payout.correctionsGross - invoiceSign * payout.woltInvoiceGross
+    + payout.creditNoteGross,
   );
 
   return {

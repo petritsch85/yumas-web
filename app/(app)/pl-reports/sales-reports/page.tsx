@@ -3753,15 +3753,17 @@ export default function SalesReportsPage() {
 
       // Credits belong to the month they name, so they are stored apart from the
       // period they arrived on and spread when the P&L reads them.
-      const credits = woltImportable.flatMap(set =>
-        (set.monthCredits ?? []).map(c => ({
+      // One row per month and refund: the same one arriving twice in an upload
+      // would otherwise make the database refuse the lot.
+      const credits = [...new Map(woltImportable.flatMap(set =>
+        (set.monthCredits ?? []).map(c => [`${set.locationId}|${c.month}|${c.label}`, {
           location_id:    set.locationId!,
           month:          c.month,
           label:          c.label,
           net:            c.net,
           source_invoice: c.sourceInvoice,
-        })),
-      );
+        }] as const),
+      )).values()];
       if (credits.length > 0) {
         const { error: credErr } = await supabase
           .from('wolt_month_credits')
