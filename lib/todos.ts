@@ -13,8 +13,8 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
  *   <user>/<list>-sections/<id>.json    a section, with its name
  *   <user>/<list>-<section>/<id>.json   a to-do in that section
  *
- * "Done" and removing a section move the file to <user>/done/ rather than
- * deleting it, so a mistaken click can be undone by hand.
+ * "Done" moves the file to <user>/done/<folder>_<id>_<time done>.json, which is
+ * what the archive shows. Removed sections go to <user>/done/ as well.
  */
 export const TODO_BUCKET = 'todos';
 export const TODO_LISTS = ['d1', 'private'] as const;
@@ -131,6 +131,53 @@ export async function moveTodo(userId: string, list: TodoList, section: string, 
 }
 
 export async function finishTodo(userId: string, list: TodoList, section: string, id: string): Promise<void> {
+  if (!ID.test(id)) throw new TodoError('Unknown to-do.');
   if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
-  await retire(userId, todoFolder(list, section), id);
+  const folder = todoFolder(list, section);
+  const { error } = await bucket().move(`${userId}/${folder}/${id}.json`, `${userId}/done/${folder}_${id}_${Date.now()}.json`);
+  if (error) throw new TodoError('This to-do could not be marked as done. Please reload the page.');
+}
+
+export type ArchivedTodo = { id: string; text: string; section: string; doneAt: number };
+
+// <list>[-<section>]_<id>[_<time done>]; the first to-dos finished have no time in the name.
+const ARCHIVED = /^(d1|private)(?:-(\d+_[0-9a-f-]{36}))?_(\d+_[0-9a-f-]{36})(?:_(\d+))?$/;
+
+/** Every finished to-do of both lists, newest first, without its text. */
+async function archiveIndex(userId: string) {
+  const found: { id: string; list: TodoList; section: string; doneAt: number }[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await bucket().list(`${userId}/done`, { limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } });
+    if (error) throw new Error(error.message);
+    for (const f of data ?? []) {
+      const id = f.name.replace(/\.json$/, '');
+      const m = id.match(ARCHIVED);
+      if (m) found.push({ id, list: m[1] as TodoList, section: m[2] ?? GENERAL, doneAt: m[4] ? Number(m[4]) : Date.parse(f.updated_at ?? '') || 0 });
+    }
+    if ((data ?? []).length < 1000) break;
+  }
+  return found.sort((a, b) => b.doneAt - a.doneAt);
+}
+
+export async function archiveCounts(userId: string): Promise<Record<TodoList, number>> {
+  const all = await archiveIndex(userId);
+  return { d1: all.filter(t => t.list === 'd1').length, private: all.filter(t => t.list === 'private').length };
+}
+
+export async function readArchive(userId: string, list: TodoList, limit: number): Promise<ArchivedTodo[]> {
+  const newest = (await archiveIndex(userId)).filter(t => t.list === list).slice(0, limit);
+  return Promise.all(newest.map(async ({ id, section, doneAt }) => {
+    const { data, error } = await bucket().download(`${userId}/done/${id}.json`);
+    if (error || !data) throw new Error(error?.message ?? 'The archive could not be read.');
+    return { id, section, doneAt, text: String(JSON.parse(await data.text()).text ?? '') };
+  }));
+}
+
+/** Back to its old place, or to General if its section has been removed since. */
+export async function restoreTodo(userId: string, list: TodoList, archivedId: string): Promise<void> {
+  const m = archivedId.match(ARCHIVED);
+  if (!m || m[1] !== list) throw new TodoError('Unknown to-do.');
+  const section = m[2] && (await ids(userId, sectionsFolder(list))).includes(m[2]) ? m[2] : GENERAL;
+  const { error } = await bucket().move(`${userId}/done/${archivedId}.json`, `${userId}/${todoFolder(list, section)}/${m[3]}.json`);
+  if (error) throw new TodoError('This to-do could not be restored. Please reload the page.');
 }

@@ -2,17 +2,19 @@
 
 /**
  * Two personal to-do lists side by side, each a stack of sections: "General"
- * first, then whatever projects the user adds. Each login sees only its own.
+ * first, then whatever projects the user adds, and an archive of what is done
+ * at the bottom. Each login sees only its own.
  */
 
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, ChevronRight, FolderInput, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, ChevronDown, ChevronRight, FolderInput, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 
 type Todo = { id: string; text: string };
 type Section = { id: string; name: string; todos: Todo[] };
-type Lists = { d1: Section[]; private: Section[] };
-type ListKey = keyof Lists;
+type ListKey = 'd1' | 'private';
+type Lists = Record<ListKey, Section[]> & { archived: Record<ListKey, number> };
+type ArchivedTodo = { id: string; text: string; section: string; doneAt: number };
 
 const QUERY = ['todo-sections'];
 const GENERAL = 'general';
@@ -21,8 +23,8 @@ const INPUT = 'min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py
 const PRIMARY = 'flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1B5E20] hover:bg-[#164a1a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
 const SECONDARY = 'flex shrink-0 items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-semibold text-gray-700 hover:border-[#2E7D32] hover:text-[#1B5E20] disabled:opacity-50';
 
-async function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: object) {
-  const res = await fetch('/api/todos', {
+async function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: object, query = '') {
+  const res = await fetch(`/api/todos${query}`, {
     method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body),
   });
   const json = await res.json().catch(() => ({}));
@@ -39,6 +41,11 @@ function rememberOpen(key: string, open: boolean) {
   try { localStorage.setItem(OPEN_KEY, JSON.stringify({ ...readOpen(), [key]: open })); } catch { /* not remembered */ }
 }
 const openKey = (list: ListKey, section: string) => `${list}/${section}`;
+
+function useFold(key: string, openAtFirst: boolean) {
+  const [open, setOpen] = useState(() => readOpen()[key] ?? openAtFirst);
+  return [open, () => { rememberOpen(key, !open); setOpen(!open); }] as const;
+}
 
 /** Shows a change at once, then reads the lists again. */
 function useChange(list: ListKey) {
@@ -60,14 +67,16 @@ export default function TodoPage() {
         </div>
       )}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-6 items-start">
-        <Column list="d1" title="D1" sections={data?.d1} loading={isLoading} />
-        <Column list="private" title="Private" sections={data?.private} loading={isLoading} />
+        <Column list="d1" title="D1" sections={data?.d1} archived={data?.archived.d1} loading={isLoading} />
+        <Column list="private" title="Private" sections={data?.private} archived={data?.archived.private} loading={isLoading} />
       </div>
     </div>
   );
 }
 
-function Column({ list, title, sections, loading }: { list: ListKey; title: string; sections?: Section[]; loading: boolean }) {
+function Column({ list, title, sections, archived, loading }: {
+  list: ListKey; title: string; sections?: Section[]; archived?: number; loading: boolean;
+}) {
   const change = useChange(list);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -117,14 +126,87 @@ function Column({ list, title, sections, loading }: { list: ListKey; title: stri
 
       {loading && <Loader2 size={16} className="animate-spin text-gray-400" />}
       {sections?.map(s => <Tile key={s.id} list={list} section={s} others={sections.filter(o => o.id !== s.id)} />)}
+      {sections && <Archive list={list} count={archived ?? 0} sections={sections} />}
     </div>
+  );
+}
+
+function FoldHeader({ name, count, open, onToggle }: { name: string; count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <h3 className="min-w-0 flex-1 text-base font-bold text-gray-900">
+      <button onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-2 text-left">
+        {open ? <ChevronDown size={18} className="mt-[3px] shrink-0 text-gray-400" />
+          : <ChevronRight size={18} className="mt-[3px] shrink-0 text-gray-400" />}
+        <span className="min-w-0 break-words">{name}</span>
+        <span className="mt-[2px] shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">{count}</span>
+      </button>
+    </h3>
+  );
+}
+
+const ARCHIVE_PAGE = 100;
+
+/** Filled only by "Done". Its texts are fetched when it is folded out, so a long archive costs nothing until then. */
+function Archive({ list, count, sections }: { list: ListKey; count: number; sections: Section[] }) {
+  const change = useChange(list);
+  const [open, toggle] = useFold(openKey(list, 'archive'), false);
+  const [limit, setLimit] = useState(ARCHIVE_PAGE);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // The key starts like the lists' own, so every change refreshes the archive too.
+  const { data, error: loadError, isFetching } = useQuery<ArchivedTodo[]>({
+    queryKey: [...QUERY, 'archive', list, limit],
+    queryFn: () => call('GET', undefined, `?archive=${list}&limit=${limit}`),
+    enabled: open, staleTime: 0, placeholderData: keepPreviousData,
+  });
+
+  async function restore(todo: ArchivedTodo) {
+    setBusy(todo.id); setError(null);
+    try {
+      await call('PATCH', { list, restore: todo.id });
+      await change(all => all);
+    } catch (err) { setError((err as Error).message); }
+    setBusy(null);
+  }
+
+  const shownError = error ?? (loadError as Error | null)?.message;
+  return (
+    <section className="rounded-xl border border-gray-200 bg-gray-50 p-4 md:p-5">
+      <FoldHeader name="Archive" count={count} open={open} onToggle={toggle} />
+      {open && (
+        <div className="mt-3">
+          {shownError && <p className="mb-3 text-sm text-red-700">{shownError}</p>}
+          {!data && isFetching && <Loader2 size={16} className="animate-spin text-gray-400" />}
+          {data?.length === 0 && <p className="text-sm text-gray-500">Nothing done yet.</p>}
+          <ul className="divide-y divide-gray-200">
+            {data?.map(todo => (
+              <li key={todo.id} className="flex items-start gap-3 py-2">
+                <Check aria-hidden size={14} className="mt-[3px] shrink-0 text-[#2E7D32]" />
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm text-gray-700">{todo.text}</p>
+                  <p className="text-xs text-gray-500">
+                    {[new Date(todo.doneAt).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+                      sections.find(s => s.id === todo.section)?.name].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
+                <button onClick={() => restore(todo)} disabled={busy === todo.id} className={SECONDARY}>
+                  {busy === todo.id ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+          {data && data.length >= limit && count > limit && (
+            <button onClick={() => setLimit(limit + ARCHIVE_PAGE)} disabled={isFetching} className={`${SECONDARY} mt-3`}>Show more</button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
 function Tile({ list, section, others }: { list: ListKey; section: Section; others: Section[] }) {
   const change = useChange(list);
-  const key = openKey(list, section.id);
-  const [open, setOpen] = useState(() => readOpen()[key] ?? section.id === GENERAL);
+  const [open, toggle] = useFold(openKey(list, section.id), section.id === GENERAL);
   const [text, setText] = useState('');
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -163,18 +245,13 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
   }
 
   async function done(todo: Todo) {
-    if (!window.confirm(`Mark as done?\n\n${todo.text}`)) return;
+    if (!window.confirm(`Mark as done and move to the archive?\n\n${todo.text}`)) return;
     setBusy(todo.id); setError(null);
     try {
       await call('DELETE', { list, section: section.id, id: todo.id });
       await changeTodos(todos => todos.filter(t => t.id !== todo.id));
     } catch (err) { setError((err as Error).message); }
     setBusy(null);
-  }
-
-  function toggle() {
-    rememberOpen(key, !open);
-    setOpen(!open);
   }
 
   async function remove() {
@@ -190,16 +267,7 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
   return (
     <section className="rounded-xl border border-gray-200 bg-white p-4 md:p-5">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="min-w-0 flex-1 text-base font-bold text-gray-900">
-          <button onClick={toggle} aria-expanded={open} className="flex w-full items-start gap-2 text-left">
-            {open ? <ChevronDown size={18} className="mt-[3px] shrink-0 text-gray-400" />
-              : <ChevronRight size={18} className="mt-[3px] shrink-0 text-gray-400" />}
-            <span className="min-w-0 break-words">{section.name}</span>
-            <span className="mt-[2px] shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">
-              {section.todos.length}
-            </span>
-          </button>
-        </h3>
+        <FoldHeader name={section.name} count={section.todos.length} open={open} onToggle={toggle} />
         {section.id !== GENERAL && section.todos.length === 0 && (
           <button onClick={remove} disabled={busy === section.id} title="Remove this section"
             aria-label={`Remove the section ${section.name}`}

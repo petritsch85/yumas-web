@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import {
-  addSection, addTodo, editTodo, finishTodo, GENERAL, isTodoList, moveTodo, readSections, removeSection,
+  addSection, addTodo, archiveCounts, editTodo, finishTodo, GENERAL, isTodoList, moveTodo, readArchive, readSections,
+  removeSection, restoreTodo,
   SECTION_MAX_LENGTH, TODO_MAX_LENGTH, TodoError,
 } from '@/lib/todos';
 
@@ -14,12 +15,19 @@ const fail = (error: string, status: number) => NextResponse.json({ error }, { s
 const failed = (e: unknown) =>
   fail(e instanceof Error ? e.message : 'Something went wrong.', e instanceof TodoError ? 400 : 500);
 
-export async function GET() {
+// Both lists with the number of archived to-dos · ?archive=<list>&limit=<n> → the newest n archived ones
+export async function GET(req: NextRequest) {
   const user = await currentUser();
   if (!user) return fail('Please log in again.', 401);
+  const archive = req.nextUrl.searchParams.get('archive');
+  if (archive !== null && !isTodoList(archive)) return fail('Unknown list.', 400);
   try {
-    const [d1, priv] = await Promise.all([readSections(user, 'd1'), readSections(user, 'private')]);
-    return NextResponse.json({ d1, private: priv });
+    if (archive) {
+      const limit = Math.max(1, Math.floor(Number(req.nextUrl.searchParams.get('limit'))) || 100);
+      return NextResponse.json(await readArchive(user, archive, limit));
+    }
+    const [d1, priv, archived] = await Promise.all([readSections(user, 'd1'), readSections(user, 'private'), archiveCounts(user)]);
+    return NextResponse.json({ d1, private: priv, archived });
   } catch (e) { return failed(e); }
 }
 
@@ -42,11 +50,18 @@ export async function POST(req: NextRequest) {
 }
 
 // { list, section, id, text } → changes a to-do's text · { list, section, id, to } → moves it to another section
+// { list, restore } → brings an archived one back
 export async function PATCH(req: NextRequest) {
   const user = await currentUser();
   if (!user) return fail('Please log in again.', 401);
   const body = await req.json().catch(() => ({}));
   if (!isTodoList(body.list)) return fail('Unknown list.', 400);
+  if (body.restore !== undefined) {
+    try {
+      await restoreTodo(user, body.list, String(body.restore));
+      return NextResponse.json({ ok: true });
+    } catch (e) { return failed(e); }
+  }
   if (body.to !== undefined) {
     try {
       return NextResponse.json(await moveTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), String(body.to)));
