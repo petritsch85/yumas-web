@@ -19,6 +19,8 @@ const SETTLED  = 'Der Betrag wurde bereits vollständig beglichen.';
 export type LineItem = { qty: number; item: string; unitPrice: number };
 
 export type BillData = {
+  /** How many guests the bill is for. Not printed; the customer analysis reads it. */
+  guests?: number;
   invoiceNumber    : string;
   date             : string;    // DD.MM.YYYY  — invoice date
   eventDate?       : string;    // DD.MM.YYYY  — date of the event

@@ -1683,7 +1683,10 @@ export default function OutgoingBillsPage() {
     if (!editingId || !editDraft) return;
     setSavingEdit(true);
     try {
+      const layout = bills.find(b => b.id === editingId)?.bill_data;
+      const guests = editDraft.bill_data?.guests;
       await supabase.from('outgoing_bills').update({
+        ...(layout && guests !== layout.guests ? { bill_data: { ...layout, guests } } : {}),
         customer_name:    editDraft.customer_name,
         invoice_number:   editDraft.invoice_number   ?? null,
         invoice_date:     editDraft.invoice_date     ?? null,
@@ -1732,6 +1735,7 @@ export default function OutgoingBillsPage() {
       const d = derive(editAmounts);
       const nextData: BillData = {
         ...bill.bill_data,
+        guests: editDraft.bill_data?.guests,
         regeneratedAt: new Date().toISOString(),
         invoiceNumber: editDraft.invoice_number ?? bill.bill_data.invoiceNumber,
         date:      editDraft.invoice_date ? toDeDate(editDraft.invoice_date) : bill.bill_data.date,
@@ -1888,6 +1892,17 @@ export default function OutgoingBillsPage() {
                                               {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
                                             </select>
                                           </div>
+                                          {editDraft.bill_data && (
+                                            <div>
+                                              <label className={lbl}>Guests (for customer numbers)</label>
+                                              <input type="number" min="0" step="1" value={editDraft.bill_data.guests ?? ''} className={fld}
+                                                placeholder="from the bill"
+                                                onChange={e => {
+                                                  const n = parseInt(e.target.value, 10);
+                                                  setEditDraft(x => x?.bill_data ? { ...x, bill_data: { ...x.bill_data, guests: n > 0 ? n : undefined } } : x);
+                                                }} />
+                                            </div>
+                                          )}
                                           <div>
                                             <label className={lbl}>Shift</label>
                                             <div className="flex gap-1">
