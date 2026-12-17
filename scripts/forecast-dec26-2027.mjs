@@ -29,6 +29,9 @@
  *           Westend ratio stands in, and 31 Dec lunch, never opened before,
  *           takes half a normal lunch.
  *
+ * January and the fair lifts were revised on 17.12.2026: after --apply here, run
+ * forecast-jan27.mjs and forecast-fairs27.mjs, or their figures are lost.
+ *
  * Closures and the weekly opening pattern decide which shifts get a figure.
  *
  *   node scripts/forecast-dec26-2027.mjs            → shows
