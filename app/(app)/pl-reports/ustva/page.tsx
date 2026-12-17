@@ -68,6 +68,8 @@ export default function UstvaPage() {
           // Widened either side: an event in this period may carry an invoice
           // dated in the next, and the tax follows the event.
           .select('id,invoice_number,invoice_date,event_date,customer_name,net_food,vat_7,net_drinks,vat_19,issuing_location,status')
+          // Settled at the till: its tax is already in the Z-report.
+          .eq('paid_in_store', false)
           .or(`and(event_date.gte.${from},event_date.lte.${to}),and(event_date.is.null,invoice_date.gte.${from},invoice_date.lte.${to}),and(invoice_date.gte.${from},invoice_date.lte.${to})`),
         supabase.from('bills')
           .select('id,supplier_name,invoice_number,invoice_date,net_amount,vat_amount,gross_amount,status,category')
