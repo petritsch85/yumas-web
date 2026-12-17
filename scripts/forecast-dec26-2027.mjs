@@ -30,8 +30,9 @@
  *           takes half a normal lunch.
  *
  * January and the fair lifts were revised on 17.12.2026: after --apply here, run
- * forecast-jan27.mjs, forecast-fairs27.mjs, forecast-eschborn27.mjs and
- * forecast-spring27.mjs, in that order, or their figures are lost.
+ * forecast-jan27.mjs, forecast-fairs27.mjs, forecast-eschborn27.mjs,
+ * forecast-spring27.mjs and forecast-events27.mjs, in that order, or their figures
+ * are lost.
  *
  * Closures and the weekly opening pattern decide which shifts get a figure.
  *

@@ -111,6 +111,13 @@ const TILL_CATERING: { date: string; net: number; note: string }[] = [
 ];
 
 /**
+ * Catering forecast, net per month and year (agreed 17.12.2026: 15.000 € for 2027,
+ * about what was invoiced in 2026). Spread evenly over the days, so only the days
+ * still to come count, as with the restaurants' forecast.
+ */
+const CATERING_FORECAST: Record<string, number> = { '2027': 1250 };
+
+/**
  * The first month whose incoming bills are complete enough to cost.
  *
  * Before this the inbox was missing whole runs of supplier invoices — Metro,
@@ -2214,6 +2221,15 @@ export default function SalesReportsPage() {
     for (const f of salesForecastRows) {
       if (f.forecast_date < today) continue;
       add(f.forecast_date, f.location_id, f.shift_type, Number(f.net_total ?? 0));
+    }
+    for (const [y, net] of Object.entries(CATERING_FORECAST)) {
+      for (let mo = 1; mo <= 12; mo++) {
+        const days = new Date(Number(y), mo, 0).getDate();
+        for (let d = 1; d <= days; d++) {
+          const date = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          if (date >= today) add(date, CATERING_KEY, 'dinner', net / days);
+        }
+      }
     }
 
     return m;
