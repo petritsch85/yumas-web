@@ -1180,6 +1180,8 @@ export default function SalesReportsPage() {
   /* The note under the group P&L explains how every line is built, which is
      worth having but not worth 140px of table every time the page opens. */
   const [showPnlNote, setShowPnlNote] = useState(false);
+  /** The month (or FY) whose caterings are listed in the pop-up. */
+  const [cateringDetail, setCateringDetail] = useState<string | null>(null);
 
   // Ref for daily table — scroll handled after yearShiftRows is declared below
   const dailyScrollRef = useRef<HTMLDivElement>(null);
@@ -1825,7 +1827,7 @@ export default function SalesReportsPage() {
     queryFn: async () => {
       /* Same rule as the daily sheet: a bill paid at the till is already in the
          till's sales, and a Bewirtungsbeleg (BB…) is in its platform's. */
-      const rows = (await fetchAllRows('outgoing_bills', `issuing_location,shift_type,paid_in_store,${DEPOSIT_COLUMNS}`, 'event_date'))
+      const rows = (await fetchAllRows('outgoing_bills', `issuing_location,shift_type,paid_in_store,gross_total,file_path,${DEPOSIT_COLUMNS}`, 'event_date'))
         .filter(r => r.paid_in_store === false && !String(r.invoice_number ?? '').startsWith('BB'));
       /* A deposit a final invoice already includes is not sales a second time. */
       const counted = supersededDeposits(rows as unknown as DepositRow[]);
@@ -8444,7 +8446,7 @@ export default function SalesReportsPage() {
             /** One restaurant's line inside a block, or the bold total closing it. */
             const line = (
               blockKey: string, label: string, pick: (b: GroupBucket) => number,
-              get: (colKey: string) => GroupBucket, bold: boolean,
+              get: (colKey: string) => GroupBucket, bold: boolean, onCell?: (colKey: string) => void,
             ) => (
               <tr key={blockKey + '-' + label} className="border-b border-gray-100 hover:bg-gray-50/60 group"
                 style={{ backgroundColor: bold ? '#f9fafb' : '#ffffff' }}>
@@ -8454,14 +8456,18 @@ export default function SalesReportsPage() {
                 </td>
                 {groupMonthCols.map(col => {
                   const fy = col.type === 'fy';
+                  const figure = groupForecastMonths.has(col.key) && pick(get(col.key)) !== 0
+                    ? <span className="text-orange-500 italic" title="Includes forecast for days not yet reported">{fmtNum(Math.round(pick(get(col.key))))}</span>
+                    : show(Math.round(pick(get(col.key))));
                   return (
                     <td key={col.key}
                       className={'text-right tabular-nums ' + (bold ? 'py-1.5 text-xs font-bold' : 'py-1 text-[11px]')}
                       style={{ paddingLeft: 4, paddingRight: fy ? 6 : 8,
                         ...(fy ? { backgroundColor: '#fffbeb', borderLeft: '1px solid #fde68a', borderRight: '1px solid #fde68a' } : {}) }}>
-                      {groupForecastMonths.has(col.key) && pick(get(col.key)) !== 0
-                        ? <span className="text-orange-500 italic" title="Includes forecast for days not yet reported">{fmtNum(Math.round(pick(get(col.key))))}</span>
-                        : show(Math.round(pick(get(col.key))))}
+                      {onCell && pick(get(col.key)) !== 0
+                        ? <button type="button" onClick={() => onCell(col.key)} title="Show the individual caterings"
+                            className="cursor-pointer underline decoration-dotted decoration-gray-400 underline-offset-2 hover:decoration-solid">{figure}</button>
+                        : figure}
                     </td>
                   );
                 })}
@@ -9211,7 +9217,7 @@ export default function SalesReportsPage() {
               ...groupRestaurants.map(l => line(blockKey, l.name, pick, k => cellFor(k, l.id), false)),
               line(blockKey, withCatering ? 'Total (stores)' : 'Total', pick, sumAll, true),
               ...(withCatering ? [
-                line(blockKey, 'Caterings', pick, cateringFor, false),
+                line(blockKey, 'Caterings', pick, cateringFor, false, setCateringDetail),
                 line(blockKey, 'Total', pick, grandTotal, true),
               ] : []),
               <tr key={blockKey + '-gap'} style={{ height: 10 }}>
@@ -9220,8 +9226,80 @@ export default function SalesReportsPage() {
               </tr>,
             ];
 
+            /** What stands behind one Caterings figure: every bill, till payments, and any forecast left. */
+            const cateringPopup = (colKey: string) => {
+              const prefix = colKey.startsWith('FY') ? colKey.slice(2) + '-' : colKey;
+              const stores = new Set(groupRestaurants.map(l => l.name.toLowerCase()));
+              type CateringRow = { key: string; date: string; customer: string; number: string; note: string; status: string; net: number; file: string };
+              const rows: CateringRow[] = [
+                ...gmBills
+                  .filter(b => String(b.event_date ?? '').startsWith(prefix) && !stores.has(String(b.issuing_location ?? '').toLowerCase()))
+                  .map(b => ({
+                    key: String(b.id), date: String(b.event_date), customer: String(b.customer_name ?? '—'),
+                    number: String(b.invoice_number ?? ''), note: String(b.notes ?? ''), status: String(b.status ?? ''),
+                    net: Number(b.net_total ?? 0), file: String(b.file_path ?? ''),
+                  })),
+                ...TILL_CATERING.filter(c => c.date.startsWith(prefix)).map(c => ({
+                  key: 'till-' + c.date, date: c.date, customer: 'Paid at the till', number: '', note: c.note,
+                  status: 'paid', net: c.net, file: '',
+                })),
+              ].sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+              const total = cateringFor(colKey).total;
+              const billed = rows.reduce((s, r) => s + r.net, 0);
+              const forecast = total - billed;
+              const title = colKey.startsWith('FY') ? colKey.slice(2)
+                : new Date(colKey + '-15T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+              return (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setCateringDetail(null)}>
+                  <div className="bg-white rounded-2xl shadow-2xl w-full max-w-[680px] max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                    <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between sticky top-0 bg-white z-10">
+                      <div>
+                        <p className="font-bold text-gray-900 text-base">Caterings · {title}</p>
+                        <p className="text-xs text-gray-400">{rows.length} catering{rows.length === 1 ? '' : 's'} · net, by event date</p>
+                      </div>
+                      <button type="button" onClick={() => setCateringDetail(null)} aria-label="Close"
+                        className="text-gray-400 hover:text-gray-600 text-xl font-bold leading-none cursor-pointer">✕</button>
+                    </div>
+                    <table className="w-full text-xs">
+                      <tbody>
+                        {rows.map(r => (
+                          <tr key={r.key} className="border-b border-gray-100 align-top">
+                            <td className="pl-6 pr-3 py-2 whitespace-nowrap text-gray-500 tabular-nums">{fmtDate(r.date)}</td>
+                            <td className="pr-3 py-2 break-words">
+                              <span className="font-semibold text-gray-800">{r.customer}</span>
+                              {r.status === 'pending' && <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-semibold">unpaid</span>}
+                              {r.note && <span className="block text-[11px] text-gray-400">{r.note}</span>}
+                            </td>
+                            <td className="pr-3 py-2 whitespace-nowrap">
+                              {r.file
+                                ? <a href={`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/bills/${r.file}`} target="_blank" rel="noopener noreferrer"
+                                    title="Open the bill" className="text-blue-600 hover:underline">{r.number || 'Bill'}</a>
+                                : <span className="text-gray-500">{r.number}</span>}
+                            </td>
+                            <td className="pr-6 py-2 text-right whitespace-nowrap tabular-nums text-gray-800">{fmt(r.net)}</td>
+                          </tr>
+                        ))}
+                        {forecast > 0.5 && (
+                          <tr className="border-b border-gray-100 text-orange-500 italic">
+                            <td className="pl-6 pr-3 py-2" />
+                            <td className="pr-3 py-2" colSpan={2}>Forecast for the days still to come</td>
+                            <td className="pr-6 py-2 text-right whitespace-nowrap tabular-nums">{fmt(forecast)}</td>
+                          </tr>
+                        )}
+                        <tr className="bg-gray-50 font-bold text-gray-900">
+                          <td className="pl-6 pr-3 py-2.5" colSpan={3}>Total</td>
+                          <td className="pr-6 py-2.5 text-right whitespace-nowrap tabular-nums">{fmt(total)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            };
+
             return (
               <div className="flex-1 min-h-0 flex flex-col border border-gray-200 rounded-xl overflow-hidden shadow-sm">
+                {cateringDetail && cateringPopup(cateringDetail)}
                 <div className="flex-1 min-h-0 overflow-x-scroll overflow-y-auto scrollbar-always">
                   <table className="text-xs border-collapse" style={{ minWidth: LABEL_W + groupMonthCols.length * COL_W_MN }}>
                     <thead className="sticky top-0 z-30">
