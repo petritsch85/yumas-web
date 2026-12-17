@@ -65,7 +65,7 @@ export async function loadCustomers(
     all('wolt_shift_sales', 'id,location_id,sale_date,shift,orders,gross,net_final', sales),
     all('wolt_order_items', 'id,location_id,sale_date,shift,order_number,product_name,quantity', q => sales(q).eq('counts', true)),
     all('lieferando_shift_sales', 'id,location_id,sale_date,shift,gross,net_final', sales),
-    all('outgoing_bills', `shift_type,issuing_location,net_food,paid_in_store,status,guests:bill_data->guests,adHocLines:bill_data->adHocLines,introText:bill_data->>introText,${DEPOSIT_COLUMNS}`,
+    all('outgoing_bills', `shift_type,issuing_location,net_food,paid_in_store,guests:bill_data->guests,adHocLines:bill_data->adHocLines,introText:bill_data->>introText,${DEPOSIT_COLUMNS}`,
       q => q.or('invoice_number.is.null,invoice_number.not.ilike.BB%').gte('event_date', from).lte('event_date', to)),
   ]);
 
@@ -98,7 +98,7 @@ export async function loadCustomers(
   const byShift = new Map<string, CustomerBill[]>();
   for (const b of billRows) {
     const loc = locations.find(l => l.name === b.issuing_location); // catering has no restaurant
-    if (!loc || !b.event_date || !b.shift_type || b.status === 'cancelled' || counted.has(b.id)) continue;
+    if (!loc || !b.event_date || !b.shift_type || counted.has(b.id)) continue;
     const k = shiftKey(loc.id, b.event_date, b.shift_type);
     byShift.set(k, [...(byShift.get(k) ?? []), b as unknown as CustomerBill]);
   }

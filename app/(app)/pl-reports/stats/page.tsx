@@ -90,6 +90,7 @@ export default function StatsPage() {
         .from('outgoing_bills')
         .select('event_date,shift_type,net_total,gross_total')
         .eq('issuing_location', location!.name)
+        .neq('status', 'cancelled')
         .gte('event_date', `${year}-01-01`)
         .lte('event_date', `${year}-12-31`);
       return (data ?? []) as BillRow[];

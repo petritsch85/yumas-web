@@ -1157,7 +1157,8 @@ export default function OutgoingBillsPage() {
       // Already paid when the document is raised, so there is nothing
       // outstanding and nothing for the P&L's Bills row to collect.
       total_payable:    docKind === 'bewirtung' ? 0 : finalTotal,
-      status:           docKind === 'bewirtung' ? 'paid' : 'pending',
+      // A Storno and the bill it cancels both drop out of sales.
+      status:           docKind === 'bewirtung' ? 'paid' : billType === 'storno' ? 'cancelled' : 'pending',
       file_path:        storagePath,
       uploaded_by:      user?.id ?? null,
     }).select('id').single();

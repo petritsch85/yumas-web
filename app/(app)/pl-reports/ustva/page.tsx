@@ -101,7 +101,7 @@ export default function UstvaPage() {
       ];
 
       const outRows = ((outgoing.data ?? []) as (UstvaOutgoingBill & { issuing_location: string | null; status: string })[])
-        .filter(b => b.status !== 'storno' && (!locName || b.issuing_location === locName));
+        .filter(b => b.status !== 'storno' && b.status !== 'cancelled' && (!locName || b.issuing_location === locName));
 
       return {
         result: computeUstva({

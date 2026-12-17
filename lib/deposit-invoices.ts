@@ -1,5 +1,6 @@
 /**
- * Deposit invoices that a final invoice has already accounted for.
+ * Outgoing bills that are not sales of their own: deposits a final invoice has
+ * already accounted for, and cancelled bills together with their Storno.
  *
  * An event is often billed twice: an Anzahlungsrechnung weeks ahead, and the
  * final invoice after the night, which carries the whole event and deducts the
@@ -9,12 +10,13 @@
  *
  * So once a final invoice names its deposit, the deposit invoice drops out of
  * sales. Until then it counts, on the event date, as the only record of the
- * event there is.
+ * event there is. Bills imported from a PDF carry no layout to name the deposit
+ * in, so there the deposit itself says so in its note: "enthalten in 56-26".
  */
 
 /** The columns the rule needs, read from bill_data without fetching all of it. */
 export const DEPOSIT_COLUMNS =
-  'id,invoice_number,customer_name,event_date,net_total,depRef:bill_data->>anzahlungRef,depNet:bill_data->>anzahlungNetto';
+  'id,invoice_number,customer_name,event_date,net_total,status,notes,depRef:bill_data->>anzahlungRef,depNet:bill_data->>anzahlungNetto';
 
 export type DepositRow = {
   id: string;
@@ -22,6 +24,8 @@ export type DepositRow = {
   customer_name?: string | null;
   event_date?: string | null;
   net_total?: number | null;
+  status?: string | null;
+  notes?: string | null;
   depRef?: string | null;
   depNet?: string | number | null;
 };
@@ -29,9 +33,10 @@ export type DepositRow = {
 const fold = (s: string | null | undefined) => String(s ?? '').toLowerCase()
   .replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss').replace(/[^a-z0-9]/g, '');
 
-/** Ids of deposit invoices to leave out of sales, because a final invoice includes them. */
+/** Ids of bills to leave out of sales: deposits a final invoice includes, and cancelled bills. */
 export function supersededDeposits(rows: DepositRow[]): Set<string> {
   const out = new Set<string>();
+  for (const r of rows) if (r.status === 'cancelled' || /enthalten in \d+-\d+/i.test(r.notes ?? '')) out.add(r.id);
   for (const f of rows) {
     const depNet = Number(f.depNet ?? 0);
     if (!(depNet > 0)) continue;

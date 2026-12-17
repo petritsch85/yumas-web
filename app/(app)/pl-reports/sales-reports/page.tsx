@@ -1525,14 +1525,16 @@ export default function SalesReportsPage() {
     enabled: monthlyTabOn,
     queryFn: async () => {
       let q = supabase.from('outgoing_bills')
-        .select('event_date,shift_type,net_total')
+        .select(`shift_type,${DEPOSIT_COLUMNS}`)
         .eq('paid_in_store', false)
         .or('invoice_number.is.null,invoice_number.not.ilike.BB%');
       q = isGroup
         ? q.in('issuing_location', locations.map(l => l.name))
         : q.eq('issuing_location', location!.name);
       const { data } = await q;
-      return (data ?? []) as { event_date: string | null; shift_type: 'lunch' | 'dinner' | null; net_total: number }[];
+      const dropped = supersededDeposits((data ?? []) as unknown as DepositRow[]);
+      return ((data ?? []) as unknown as { id: string; event_date: string | null; shift_type: 'lunch' | 'dinner' | null; net_total: number }[])
+        .filter(r => !dropped.has(r.id));
     },
   });
 
