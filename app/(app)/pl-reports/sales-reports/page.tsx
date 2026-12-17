@@ -7,11 +7,7 @@ import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink,
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
-import {
-  orderTextGuests, onlineGuests, unpaidMains, resolveBills, roundHalf, shiftKey,
-  WOLT_GROSS_PER_GUEST, LIEFERANDO_GROSS_PER_GUEST,
-} from '@/lib/customers';
-import type { CustomerBill, ProductLine } from '@/lib/customers';
+import { loadCustomers, forecastCustomers } from '@/lib/customer-data';
 import { parseOpenTableCsv, summariseOpenTable, OpenTableParseError } from '@/lib/opentable-csv';
 import { parseShiftCSV, parseNum, parseDate, SECTION_NAMES } from '@/lib/orderbird-shift-csv';
 import type { ShiftCat, ShiftProduct, ShiftParseResult } from '@/lib/orderbird-shift-csv';
@@ -49,11 +45,9 @@ import { findCoverageIssues } from '@/lib/wolt-set';
 
 /** A row of wolt_shift_sales, as stored. */
 interface WoltShiftRowDb {
-  location_id:     string;
   sale_date:       string;
   shift:           'lunch' | 'dinner';
   orders:          number;
-  gross:           number;
   net_sales:       number;
   refund_est:      number;
   /** Lieferando only: stamp-card redemptions, negative. Absent on Wolt rows. */
@@ -457,7 +451,6 @@ type QShiftProduct = {
   gross_sales:  number;
   report_date:  string;
   shift_type:   'lunch' | 'dinner' | null;
-  location_id:  string;
 };
 
 type WeeklyBatchItem = {
@@ -2359,13 +2352,13 @@ export default function SalesReportsPage() {
       const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
       let q = supabase
         .from('webshop_orders')
-        .select('location_id,sale_date,shift,net_cents,counts,items')
+        .select('sale_date,shift,net_cents,counts')
         .eq('counts', true)          // unpaid checkouts are not sales
         .gte('sale_date', qStart)
         .lte('sale_date', qEnd);
       if (!isGroup) q = q.eq('location_id', location!.id);
       const { data } = await q;
-      return (data ?? []) as { location_id: string; sale_date: string; shift: 'lunch' | 'dinner'; net_cents: number; items: string | null }[];
+      return (data ?? []) as { sale_date: string; shift: 'lunch' | 'dinner'; net_cents: number }[];
     },
   });
 
@@ -2418,7 +2411,7 @@ export default function SalesReportsPage() {
       const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
       let q = supabase
         .from('wolt_shift_sales')
-        .select('location_id,sale_date,shift,orders,gross,net_sales,refund_est,commission,net_pre_ads,advertising_est,net_final')
+        .select('sale_date,shift,orders,net_sales,refund_est,commission,net_pre_ads,advertising_est,net_final')
         .gte('sale_date', qStart)
         .lte('sale_date', qEnd);
       if (!isGroup) q = q.eq('location_id', location!.id);
@@ -2500,7 +2493,7 @@ export default function SalesReportsPage() {
       const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
       let q = supabase
         .from('lieferando_shift_sales')
-        .select('location_id,sale_date,shift,orders,gross,net_sales,refund_est,stamp_card_est,commission,net_pre_ads,advertising_est,net_final')
+        .select('sale_date,shift,orders,net_sales,refund_est,stamp_card_est,commission,net_pre_ads,advertising_est,net_final')
         .gte('sale_date', qStart)
         .lte('sale_date', qEnd);
       if (!isGroup) q = q.eq('location_id', location!.id);
@@ -2593,41 +2586,29 @@ export default function SalesReportsPage() {
     },
   });
 
-  // Shift-level product data for the current quarter — used to compute guest metrics.
-  // Query starts from shift_reports (filters on location_id + date are on the primary table)
-  // then embeds shift_report_products as a nested array and flattens in JS.
-  // This avoids PostgREST embedded-resource filter quirks and the 1 000-row cap on the
-  // products table that would silently drop rows for data-heavy quarters.
-  const { data: quarterShiftProducts = [] } = useQuery({
-    queryKey: ['shift-report-products', scopeKey, year, quarter],
-    enabled: scopeIds.length > 0,
+  /**
+   * The till's products and the customers of every channel for the quarter on
+   * show. A quarter still running, or ahead, also reads the last five weeks:
+   * they say what a customer is worth, which the customer forecast needs.
+   */
+  const { data: customerData } = useQuery({
+    queryKey: ['shift-report-products', 'customers', scopeKey, year, quarter],
+    enabled: scopeIds.length > 0 && activeTab === 'daily',
+    staleTime: 0, // fed by every upload on this page
     queryFn: async () => {
       const [firstM, , lastM] = QUARTER_MONTHS[quarter - 1];
       const qStart = `${year}-${String(firstM).padStart(2,'0')}-01`;
       const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
-      const { data, error } = await supabase
-        .from('shift_reports')
-        .select('location_id, report_date, shift_type, shift_report_products(product_name, quantity, gross_sales)')
-        .in('location_id', scopeIds)
-        .gte('report_date', qStart)
-        .lte('report_date', qEnd);
-      if (error) { console.error('[quarterShiftProducts]', error.message); return []; }
-      const flat: QShiftProduct[] = [];
-      for (const sr of (data ?? []) as any[]) {
-        for (const p of (sr.shift_report_products ?? []) as any[]) {
-          flat.push({
-            product_name: p.product_name,
-            quantity:     p.quantity,
-            gross_sales:  p.gross_sales,
-            report_date:  sr.report_date,
-            shift_type:   sr.shift_type,
-            location_id:  sr.location_id,
-          });
-        }
-      }
-      return flat;
+      const now = new Date();
+      const recent = new Date(now.getTime() - 35 * 86_400_000).toISOString().slice(0, 10);
+      const from = qEnd >= now.toISOString().slice(0, 10) && recent < qStart ? recent : qStart;
+      const data = await loadCustomers(supabase, locations.filter(l => scopeIds.includes(l.id)), from, qEnd);
+      return { ...data, records: data.records.filter(r => r.date >= qStart), lines: data.lines.filter(l => l.date >= qStart) };
     },
   });
+  const quarterShiftProducts = useMemo<QShiftProduct[]>(() => (customerData?.lines ?? []).map(l => ({
+    product_name: l.name, quantity: l.quantity, gross_sales: l.gross, report_date: l.date, shift_type: l.shift,
+  })), [customerData]);
 
   // Finished goods master data — used for VAT rate + guest_multiplier lookups
   const { data: finishedGoodsList = [] } = useQuery({
@@ -3246,80 +3227,6 @@ export default function SalesReportsPage() {
     return m;
   }, [finishedGoodsList]);
 
-  /* Everything the customer counts need from a bill, catering and the tables
-     paid at the till included — lib/customers decides what counts. */
-  const { data: customerBills = [] } = useQuery({
-    queryKey: ['outgoing-bills', 'customers', scopeKey, year, quarter],
-    enabled: scopeIds.length > 0,
-    queryFn: async () => {
-      const [firstM, , lastM] = QUARTER_MONTHS[quarter - 1];
-      const qStart = `${year}-${String(firstM).padStart(2,'0')}-01`;
-      const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
-      const { data, error } = await supabase
-        .from('outgoing_bills')
-        .select(`shift_type,issuing_location,net_food,paid_in_store,status,guests:bill_data->guests,adHocLines:bill_data->adHocLines,introText:bill_data->>introText,${DEPOSIT_COLUMNS}`)
-        .or('invoice_number.is.null,invoice_number.not.ilike.BB%')
-        .gte('event_date', qStart)
-        .lte('event_date', qEnd);
-      if (error) { console.error('[customerBills]', error.message); return []; }
-      const rows = (data ?? []) as unknown as (DepositRow & CustomerBill & {
-        shift_type: 'lunch' | 'dinner' | null; issuing_location: string | null; status: string | null;
-      })[];
-      const counted = supersededDeposits(rows);
-      return rows.filter(r => !counted.has(r.id) && r.status !== 'cancelled');
-    },
-  });
-
-  /** The dishes on Wolt orders, where the purchases export was uploaded. */
-  const { data: woltItemQuarterRows = [] } = useQuery({
-    queryKey: ['wolt-order-items', 'customers', scopeKey, year, quarter],
-    enabled: scopeIds.length > 0,
-    queryFn: async () => {
-      const [firstM, , lastM] = QUARTER_MONTHS[quarter - 1];
-      const qStart = `${year}-${String(firstM).padStart(2,'0')}-01`;
-      const qEnd   = `${year}-${String(lastM).padStart(2,'0')}-${String(daysInMonth(year, lastM)).padStart(2,'0')}`;
-      type Row = { location_id: string; sale_date: string; shift: 'lunch' | 'dinner'; order_number: string; product_name: string; quantity: number };
-      const out: Row[] = [];
-      for (let p = 0; ; p++) {
-        const { data, error } = await supabase.from('wolt_order_items')
-          .select('location_id,sale_date,shift,order_number,product_name,quantity')
-          .in('location_id', scopeIds).eq('counts', true)
-          .gte('sale_date', qStart).lte('sale_date', qEnd)
-          .order('id').range(p * 1000, p * 1000 + 999);
-        if (error) return out;
-        out.push(...((data ?? []) as Row[]));
-        if ((data ?? []).length < 1000) return out;
-      }
-    },
-  });
-
-  const guestsOf = useCallback((name: string): number | undefined => {
-    const item = finishedGoodsMap.get(name.trim().toLowerCase());
-    return item ? Number(item.guest_multiplier ?? 0) : undefined;
-  }, [finishedGoodsMap]);
-
-  /**
-   * The customers on bills, per restaurant and shift, and how many of the
-   * till's main courses belong to those tables. They are taken off Orderbird,
-   * so a group that pays by bill is counted once.
-   */
-  const billCustomers = useMemo(() => {
-    const lines: ProductLine[] = quarterShiftProducts.filter(p => p.report_date).map(p => ({
-      locationId: p.location_id, date: p.report_date,
-      shift: p.shift_type === 'dinner' ? 'dinner' : 'lunch',
-      name: p.product_name, quantity: Number(p.quantity), gross: Number(p.gross_sales),
-    }));
-    const unpaid = unpaidMains(lines, guestsOf);
-    const byShift = new Map<string, CustomerBill[]>();
-    for (const b of customerBills) {
-      const loc = locations.find(l => l.name === b.issuing_location);
-      if (!loc || !b.event_date || !b.shift_type) continue; // catering has no restaurant
-      const k = shiftKey(loc.id, b.event_date, b.shift_type);
-      byShift.set(k, [...(byShift.get(k) ?? []), b]);
-    }
-    return new Map([...byShift].map(([k, bills]) => [k, resolveBills(bills, unpaid.get(k) ?? 0, guestsOf)] as const));
-  }, [quarterShiftProducts, customerBills, guestsOf, locations]);
-
   // Per-shift-day aggregated metrics from shift_report_products
   const { lunchMetricsMap, dinnerMetricsMap } = useMemo(() => {
     const lm: Record<string, { guests: number; netFood: number; netDrinks: number }> = {};
@@ -3339,19 +3246,19 @@ export default function SalesReportsPage() {
       else          map[p.report_date].netFood   += net;
     }
     // A table that paid by bill is a customer of "Bills", not of Orderbird.
-    for (const [k, b] of billCustomers) {
+    for (const [k, off] of Object.entries(customerData?.offTill ?? {})) {
       const [, date, shift] = k.split('|');
       const day = (shift === 'dinner' ? dm : lm)[date];
-      if (day) day.guests = Math.max(0, day.guests - b.offTill);
+      if (day) day.guests = Math.max(0, day.guests - off);
     }
     // Round guests to nearest 0.5 per day
     for (const v of [...Object.values(lm), ...Object.values(dm)]) v.guests = Math.round(v.guests * 2) / 2;
     return { lunchMetricsMap: lm, dinnerMetricsMap: dm };
-  }, [quarterShiftProducts, finishedGoodsMap, billCustomers]);
+  }, [quarterShiftProducts, finishedGoodsMap, customerData]);
 
   /**
    * Customers per channel, day and shift — one main course is one customer.
-   * See lib/customers for how each channel is counted.
+   * See lib/customer-data for how each channel is counted.
    */
   const customerMaps = useMemo(() => {
     type Maps = Record<'orderbird' | 'webshop' | 'wolt' | 'lieferando' | 'bills' | 'forecast' | 'total', Record<string, number>>;
@@ -3368,89 +3275,19 @@ export default function SalesReportsPage() {
       if (est) { estimated.add(`${channel}|${date}|${shift}`); estimated.add(`${channel}|${date}|day`); }
     };
 
-    /* Net sales and customers side by side: what a customer is worth turns the
-       sales forecast into a customer forecast. Bills stay out of it. */
-    const worth = new Map<string, { date: string; net: number; guests: number }[]>();
-    const note = (loc: string, shift: string, date: string, net: number, guests: number) => {
-      const k = `${loc}|${shift}`;
-      const list = worth.get(k) ?? [];
-      list.push({ date, net, guests });
-      worth.set(k, list);
-    };
+    for (const r of customerData?.records ?? []) add(r.channel, r.date, r.shift, r.guests, r.estimated);
 
-    const till = new Map<string, { net: number; guests: number }>();
-    for (const p of quarterShiftProducts) {
-      if (!p.report_date) continue;
-      const item = finishedGoodsMap.get(p.product_name.toLowerCase());
-      const k = shiftKey(p.location_id, p.report_date, p.shift_type === 'dinner' ? 'dinner' : 'lunch');
-      const cur = till.get(k) ?? { net: 0, guests: 0 };
-      cur.net    += p.gross_sales / (item?.menu_category === 'Drinks' ? 1.19 : 1.07);
-      cur.guests += p.quantity * Number(item?.guest_multiplier ?? 0);
-      till.set(k, cur);
-    }
-    for (const [k, t] of till) {
-      const [loc, date, shift] = k.split('|') as [string, string, 'lunch' | 'dinner'];
-      const guests = roundHalf(Math.max(0, t.guests - (billCustomers.get(k)?.offTill ?? 0)));
-      add('orderbird', date, shift, guests);
-      note(loc, shift, date, t.net, guests);
-    }
-
-    for (const o of webshopOrderRows) {
-      const guests = orderTextGuests(o.items, guestsOf);
-      add('webshop', o.sale_date, o.shift, guests);
-      note(o.location_id, o.shift, o.sale_date, Number(o.net_cents) / 100, guests);
-    }
-
-    const dishes = new Map<string, { orders: Set<string>; guests: number }>();
-    for (const r of woltItemQuarterRows) {
-      const k = shiftKey(r.location_id, r.sale_date, r.shift);
-      const cur = dishes.get(k) ?? { orders: new Set<string>(), guests: 0 };
-      cur.orders.add(r.order_number);
-      cur.guests += Number(r.quantity) * onlineGuests(r.product_name, guestsOf);
-      dishes.set(k, cur);
-    }
-    for (const r of woltShiftRows) {
-      // The dishes count only when the export covers the shift, not a part of it.
-      const d = dishes.get(shiftKey(r.location_id, r.sale_date, r.shift));
-      const known = !!d && d.orders.size >= Number(r.orders ?? 0) * 0.9;
-      const guests = known ? d!.guests : Math.round(Number(r.gross ?? 0) / WOLT_GROSS_PER_GUEST[r.shift]);
-      add('wolt', r.sale_date, r.shift, guests, !known);
-      note(r.location_id, r.shift, r.sale_date, Number(r.net_final ?? 0), guests);
-    }
-    for (const r of lieferandoShiftRows) {
-      const guests = Math.round(Number(r.gross ?? 0) / LIEFERANDO_GROSS_PER_GUEST);
-      add('lieferando', r.sale_date, r.shift, guests, true);
-      note(r.location_id, r.shift, r.sale_date, Number(r.net_final ?? 0), guests);
-    }
-    for (const [k, b] of billCustomers) {
-      const [, date, shift] = k.split('|') as [string, string, 'lunch' | 'dinner'];
-      add('bills', date, shift, b.guests, b.estimated);
-    }
-
-    /* The sales forecast, divided by what a customer brought in over the last
-       28 days with sales at that restaurant and shift. */
-    const perCustomer = (loc: string, shift: string): number | null => {
-      const list = worth.get(`${loc}|${shift}`) ?? [];
-      const last = list.reduce((m, r) => (r.date > m ? r.date : m), '');
-      if (!last) return null;
-      const from = new Date(new Date(`${last}T12:00:00Z`).getTime() - 27 * 86_400_000).toISOString().slice(0, 10);
-      const recent = list.filter(r => r.date >= from);
-      const guests = recent.reduce((t, r) => t + r.guests, 0);
-      return guests > 0 ? recent.reduce((t, r) => t + r.net, 0) / guests : null;
-    };
     const _now = new Date();
     const today = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
     const [firstM, , lastM] = QUARTER_MONTHS[quarter - 1];
     const from = `${year}-${String(firstM).padStart(2, '0')}-01`, to = `${year}-${String(lastM).padStart(2, '0')}-31`;
     for (const r of salesForecastRows) {
       if (r.forecast_date < today || r.forecast_date < from || r.forecast_date > to) continue;
-      // A quarter with no sales yet has nothing to measure: typical values, Q4 2026.
-      const value = perCustomer(r.location_id, r.shift_type) ?? (r.shift_type === 'lunch' ? 15 : 32);
-      add('forecast', r.forecast_date, r.shift_type as 'lunch' | 'dinner', Math.round(Number(r.net_total ?? 0) / value));
+      const shift = r.shift_type as 'lunch' | 'dinner';
+      add('forecast', r.forecast_date, shift, forecastCustomers(Number(r.net_total ?? 0), r.location_id, shift, customerData?.perCustomer ?? {}));
     }
     return { ...out, estimated };
-  }, [quarterShiftProducts, finishedGoodsMap, billCustomers, webshopOrderRows, woltItemQuarterRows,
-      woltShiftRows, lieferandoShiftRows, salesForecastRows, guestsOf, quarter, year]);
+  }, [customerData, salesForecastRows, quarter, year]);
 
   // Per-guest derived maps for the table rows + quarter-level totals
   const {

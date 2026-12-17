@@ -80,7 +80,9 @@ export const shiftKey = (locationId: string, date: string, shift: Shift) => `${l
 export function unpaidMains(lines: ProductLine[], guestsOf: GuestsOf): Map<string, number> {
   const prices = new Map<string, number[]>();
   const mains = lines.filter(l => (guestsOf(l.name) ?? 0) > 0 && l.quantity > 0);
-  const priceKey = (l: ProductLine) => `${l.locationId}|${l.name.toLowerCase()}`;
+  // Priced per quarter, so a shift's figure does not depend on the range loaded.
+  const quarter = (d: string) => `${d.slice(0, 4)}Q${Math.ceil(Number(d.slice(5, 7)) / 3)}`;
+  const priceKey = (l: ProductLine) => `${l.locationId}|${quarter(l.date)}|${l.name.toLowerCase()}`;
   for (const l of mains) {
     if (l.gross <= 0) continue;
     const list = prices.get(priceKey(l)) ?? [];

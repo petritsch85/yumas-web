@@ -15,12 +15,32 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Toolti
  * say what has happened, and a forecast built from them would only be quoting itself.
  */
 
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const BAR = '#2E7D32';
-const FORECAST_BAR = '#F59E0B';
+export const FORECAST_BAR = '#F59E0B';
 
 const eur = (v: number) => v.toLocaleString('de-DE', { maximumFractionDigits: 0 });
-const short = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+export const shortDate = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+export const longDate = (d: string) => new Date(d + 'T12:00:00Z')
+  .toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+
+const middle = (sorted: number[]) => {
+  const mid = Math.floor(sorted.length / 2);
+  return !sorted.length ? 0 : sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+/** What an ordinary day of one weekday looks like, shared by every weekday chart. */
+export function weekdayStats(values: number[]) {
+  /* The median, not the mean, draws the line: one big event night (a Thursday
+     at 6k) would otherwise pull it above every ordinary week. */
+  const median = middle([...values].sort((a, b) => a - b));
+  const mean = values.length ? values.reduce((t, v) => t + v, 0) / values.length : 0;
+  /* Swing: the typical distance from the median, as a share of it (the median
+     absolute deviation). Like the line, it holds still for an event night, so
+     it says how much an ordinary day varies. */
+  const mad = middle(values.map(v => Math.abs(v - median)).sort((a, b) => a - b));
+  return { n: values.length, median, mean, swing: median > 0 ? (mad / median) * 100 : 0 };
+}
 
 type Point = { date: string; value: number | null; forecast: number | null };
 
@@ -63,25 +83,13 @@ export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: 
           /* A shift that never runs on this weekday — lunch at the weekend — has
              nothing to show, so it gets no chart rather than an empty one. */
           if (!open.length && !points.some(p => p.forecast || p.value)) return null;
-          /* The median, not the mean, draws the line: one big event night (a
-             Thursday at 6k) would otherwise pull it above every ordinary week. */
-          const sorted = open.map(p => p.value as number).sort((a, b) => a - b);
-          const mid = Math.floor(sorted.length / 2);
-          const avg = !sorted.length ? 0 : sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-          const mean = sorted.length ? sorted.reduce((t, v) => t + v, 0) / sorted.length : 0;
-          /* Swing: the typical distance from the median, as a share of it (the
-             median absolute deviation). Like the line, it holds still for an event
-             night, so it says how much an ordinary day varies. */
-          const gaps = sorted.map(v => Math.abs(v - avg)).sort((a, b) => a - b);
-          const gapMid = Math.floor(gaps.length / 2);
-          const mad = !gaps.length ? 0 : gaps.length % 2 ? gaps[gapMid] : (gaps[gapMid - 1] + gaps[gapMid]) / 2;
-          const swing = avg > 0 ? (mad / avg) * 100 : 0;
+          const { n, median: avg, mean, swing } = weekdayStats(open.map(p => p.value as number));
           return (
             <div key={WEEKDAYS[i]} className="border border-gray-200 rounded-xl bg-white shadow-sm px-3 pt-3 pb-1">
               <div className="flex items-baseline justify-between px-1">
                 <span className="text-sm font-bold text-gray-800">{WEEKDAYS[i]}s</span>
                 <span className="text-[11px] text-gray-500 tabular-nums">
-                  {sorted.length
+                  {n
                     ? <>Median {eur(avg)} € · Mean {eur(mean)} € · <span title="How far a typical completed day lands from the median (median absolute deviation ÷ median)">Swing ±{Math.round(swing)}%</span></>
                     : 'Forecast only'}
                 </span>
@@ -90,7 +98,7 @@ export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: 
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={points} margin={{ top: 10, right: 4, bottom: 0, left: 0 }} barCategoryGap={2}>
                     <CartesianGrid vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="date" tickFormatter={short} tick={{ fontSize: 10, fill: '#9ca3af' }}
+                    <XAxis dataKey="date" tickFormatter={shortDate} tick={{ fontSize: 10, fill: '#9ca3af' }}
                       tickLine={false} axisLine={{ stroke: '#e5e7eb' }} interval="preserveStartEnd" minTickGap={18} />
                     {/* Each chart on its own scale: one 4k event on a Sunday
                         must not flatten every other weekday's bars. */}
@@ -98,7 +106,7 @@ export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: 
                       tickLine={false} axisLine={false} tickFormatter={v => v >= 1000 ? `${(v / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })}k` : String(Math.round(v))} />
                     <Tooltip cursor={{ fill: 'rgba(15,23,42,0.05)' }}
                       formatter={(v, name) => [`${eur(Number(v))} €`, name === 'forecast' ? 'Forecast' : 'Total net sales']}
-                      labelFormatter={l => new Date(String(l) + 'T12:00:00Z').toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })}
+                      labelFormatter={l => longDate(String(l))}
                       contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#e5e7eb' }} />
                     {avg > 0 && <ReferenceLine y={avg} stroke="#6b7280" strokeDasharray="4 3" />}
                     {/* Stacked, because today can be both: lunch reported, dinner still forecast. */}
