@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import {
-  addSection, addTodo, archiveCounts, editTodo, finishTodo, GENERAL, isTodoList, moveTodo, readArchive, readSections,
+  addSection, addTodo, archiveCounts, editTodo, finishTodo, GENERAL, isTodoLevel, isTodoList, moveTodo, readArchive, readSections,
   removeSection, restoreTodo,
   SECTION_MAX_LENGTH, TODO_MAX_LENGTH, TodoError,
 } from '@/lib/todos';
@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
 }
 
 // { list, section, id, text } → changes a to-do's text · { list, section, id, to } → moves it to another section
+// { list, section, id, level } → sets its importance: red, amber, green, or null for none
 // { list, restore } → brings an archived one back
 export async function PATCH(req: NextRequest) {
   const user = await currentUser();
@@ -67,11 +68,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json(await moveTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), String(body.to)));
     } catch (e) { return failed(e); }
   }
+  if (body.level !== undefined) {
+    const { level } = body;
+    if (level !== null && !isTodoLevel(level)) return fail('Unknown importance.', 400);
+    try {
+      return NextResponse.json(await editTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), { level }));
+    } catch (e) { return failed(e); }
+  }
   const text = String(body.text ?? '').trim();
   if (!text) return fail('Please enter some text.', 400);
   if (text.length > TODO_MAX_LENGTH) return fail(`Please keep it under ${TODO_MAX_LENGTH} characters.`, 400);
   try {
-    return NextResponse.json(await editTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), text));
+    return NextResponse.json(await editTodo(user, body.list, String(body.section ?? GENERAL), String(body.id ?? ''), { text }));
   } catch (e) { return failed(e); }
 }
 

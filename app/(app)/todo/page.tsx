@@ -10,7 +10,8 @@ import { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronRight, FolderInput, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 
-type Todo = { id: string; text: string };
+type Level = 'red' | 'amber' | 'green';
+type Todo = { id: string; text: string; level?: Level };
 type Section = { id: string; name: string; todos: Todo[] };
 type ListKey = 'd1' | 'private';
 type Lists = Record<ListKey, Section[]> & { archived: Record<ListKey, number> };
@@ -18,6 +19,13 @@ type ArchivedTodo = { id: string; text: string; section: string; doneAt: number 
 
 const QUERY = ['todo-sections'];
 const GENERAL = 'general';
+
+/** The traffic light in front of a to-do. */
+const LEVELS: { key: Level; name: string; dot: string }[] = [
+  { key: 'red', name: 'High', dot: 'border-[#DC2626] bg-[#DC2626]' },
+  { key: 'amber', name: 'Medium', dot: 'border-[#F59E0B] bg-[#F59E0B]' },
+  { key: 'green', name: 'Low', dot: 'border-[#16A34A] bg-[#16A34A]' },
+];
 
 const INPUT = 'min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#2E7D32]';
 const PRIMARY = 'flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1B5E20] hover:bg-[#164a1a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
@@ -232,6 +240,15 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
     await changeTodos(todos => todos.map(t => (t.id === todo.id ? changed : t)));
   }
 
+  async function rate(todo: Todo, level: Level | null) {
+    setBusy(todo.id); setError(null);
+    try {
+      const changed = await call('PATCH', { list, section: section.id, id: todo.id, level }) as Todo;
+      await changeTodos(todos => todos.map(t => (t.id === todo.id ? changed : t)));
+    } catch (err) { setError((err as Error).message); }
+    setBusy(null);
+  }
+
   async function move(todo: Todo, to: string) {
     setBusy(todo.id); setError(null);
     try {
@@ -292,7 +309,7 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
       {section.todos.length === 0 && <p className="text-sm text-gray-400">Nothing to do.</p>}
       <ul className="divide-y divide-gray-100">
         {section.todos.map(todo => (
-          <Row key={todo.id} todo={todo} busy={busy === todo.id} others={others} onEdit={edit} onMove={move} onDone={done} />
+          <Row key={todo.id} todo={todo} busy={busy === todo.id} others={others} onEdit={edit} onRate={rate} onMove={move} onDone={done} />
         ))}
       </ul>
       </div>
@@ -300,9 +317,9 @@ function Tile({ list, section, others }: { list: ListKey; section: Section; othe
   );
 }
 
-function Row({ todo, busy, others, onEdit, onMove, onDone }: {
+function Row({ todo, busy, others, onEdit, onRate, onMove, onDone }: {
   todo: Todo; busy: boolean; others: Section[]; onEdit: (todo: Todo, text: string) => Promise<void>;
-  onMove: (todo: Todo, to: string) => void; onDone: (todo: Todo) => void;
+  onRate: (todo: Todo, level: Level | null) => void; onMove: (todo: Todo, to: string) => void; onDone: (todo: Todo) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null); // null = not editing
   const [saving, setSaving] = useState(false);
@@ -342,10 +359,23 @@ function Row({ todo, busy, others, onEdit, onMove, onDone }: {
     );
   }
 
+  const level = LEVELS.find(l => l.key === todo.level);
   return (
-    <li className="flex items-start gap-3 py-2">
-      <span aria-hidden className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#2E7D32]" />
-      <span className="min-w-0 flex-1 break-words text-sm text-gray-900">{todo.text}</span>
+    <li className="flex items-start gap-2 py-2">
+      {/* The browser's own menu, laid invisibly over the light. */}
+      <span title={`Importance: ${level?.name ?? 'not set'}`}
+        className="relative -ml-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-gray-100 focus-within:ring-2 focus-within:ring-[#2E7D32]">
+        <span aria-hidden className={`h-3 w-3 rounded-full border-2 ${level?.dot ?? 'border-gray-300 bg-white'} ${busy ? 'opacity-40' : ''}`} />
+        <select value={todo.level ?? ''} disabled={busy} onChange={e => onRate(todo, (e.target.value || null) as Level | null)}
+          aria-label={`Importance of "${todo.text}"`}
+          className="absolute inset-0 h-full w-full cursor-pointer text-sm text-gray-900 opacity-0">
+          <option value="red">🔴 High</option>
+          <option value="amber">🟠 Medium</option>
+          <option value="green">🟢 Low</option>
+          <option value="">⚪ Not set</option>
+        </select>
+      </span>
+      <span className="mt-0.5 min-w-0 flex-1 break-words text-sm text-gray-900">{todo.text}</span>
       <div className="flex shrink-0 gap-2">
         <button onClick={() => setDraft(todo.text)} disabled={busy} className={SECONDARY}>
           <Pencil size={12} />Edit

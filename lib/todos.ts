@@ -19,7 +19,11 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 export const TODO_BUCKET = 'todos';
 export const TODO_LISTS = ['d1', 'private'] as const;
 export type TodoList = (typeof TODO_LISTS)[number];
-export type Todo = { id: string; text: string };
+/** How important a to-do is, as a traffic light: red = high, amber = medium, green = low. */
+export const TODO_LEVELS = ['red', 'amber', 'green'] as const;
+export type TodoLevel = (typeof TODO_LEVELS)[number];
+/** No level: not rated yet. */
+export type Todo = { id: string; text: string; level?: TodoLevel };
 export type TodoSection = { id: string; name: string; todos: Todo[] };
 export const TODO_MAX_LENGTH = 1000;
 export const SECTION_MAX_LENGTH = 60;
@@ -29,6 +33,7 @@ export const GENERAL = 'general';
 export class TodoError extends Error {}
 
 export const isTodoList = (v: unknown): v is TodoList => TODO_LISTS.includes(v as TodoList);
+export const isTodoLevel = (v: unknown): v is TodoLevel => TODO_LEVELS.includes(v as TodoLevel);
 const ID = /^\d+_[0-9a-f-]{36}$/;
 
 const bucket = () => getSupabaseAdmin().storage.from(TODO_BUCKET);
@@ -41,13 +46,16 @@ async function ids(userId: string, folder: string): Promise<string[]> {
   return (data ?? []).filter(f => f.name.endsWith('.json')).map(f => f.name.slice(0, -5)).filter(id => ID.test(id));
 }
 
+async function readOne(userId: string, folder: string, id: string): Promise<Todo> {
+  const { data, error } = await bucket().download(`${userId}/${folder}/${id}.json`);
+  if (error || !data) throw new Error(error?.message ?? 'A to-do could not be read.');
+  const { text, level } = JSON.parse(await data.text());
+  return { id, text: String(text ?? ''), ...(isTodoLevel(level) && { level }) };
+}
+
 /** The files of one folder, oldest first. */
-async function read(userId: string, folder: string): Promise<{ id: string; text: string }[]> {
-  return Promise.all((await ids(userId, folder)).map(async id => {
-    const { data, error } = await bucket().download(`${userId}/${folder}/${id}.json`);
-    if (error || !data) throw new Error(error?.message ?? 'A to-do could not be read.');
-    return { id, text: String(JSON.parse(await data.text()).text ?? '') };
-  }));
+async function read(userId: string, folder: string): Promise<Todo[]> {
+  return Promise.all((await ids(userId, folder)).map(id => readOne(userId, folder, id)));
 }
 
 async function write(userId: string, folder: string, text: string): Promise<{ id: string; text: string }> {
@@ -97,24 +105,30 @@ export async function addTodo(userId: string, list: TodoList, section: string, t
 }
 
 /**
- * The new text goes into a new file under the same time, so the to-do keeps its
- * place and no cached copy of the old text can come back. The old file moves to
+ * Changes the text or the level (null = not rated) and keeps the other. The
+ * result goes into a new file under the same time, so the to-do keeps its
+ * place and no cached copy of the old one can come back. The old file moves to
  * <user>/edited/; if it is gone (done in another tab), the edit is undone.
  */
-export async function editTodo(userId: string, list: TodoList, section: string, id: string, text: string): Promise<Todo> {
+export async function editTodo(userId: string, list: TodoList, section: string, id: string, change: { text?: string; level?: TodoLevel | null }): Promise<Todo> {
   if (!ID.test(id)) throw new TodoError('Unknown to-do.');
   if (section !== GENERAL && !ID.test(section)) throw new TodoError('Unknown section.');
   const folder = todoFolder(list, section);
+  const old = await readOne(userId, folder, id).catch(() => {
+    throw new TodoError('This to-do could not be changed. Please reload the page.');
+  });
+  const text = change.text ?? old.text;
+  const level = change.level === undefined ? old.level : change.level ?? undefined;
   const next = `${id.split('_')[0]}_${randomUUID()}`;
   const path = `${userId}/${folder}/${next}.json`;
-  const { error } = await bucket().upload(path, Buffer.from(JSON.stringify({ text })), { contentType: 'application/json' });
+  const { error } = await bucket().upload(path, Buffer.from(JSON.stringify({ text, level })), { contentType: 'application/json' });
   if (error) throw new Error(error.message);
   const { error: moved } = await bucket().move(`${userId}/${folder}/${id}.json`, `${userId}/edited/${folder}_${id}.json`);
   if (moved) {
     await bucket().remove([path]);
     throw new TodoError('This to-do could not be changed. Please reload the page.');
   }
-  return { id: next, text };
+  return { id: next, text, ...(level && { level }) };
 }
 
 /** Into another section of the same list, at its end. Returns the to-do's new id. */
