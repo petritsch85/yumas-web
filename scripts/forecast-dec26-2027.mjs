@@ -30,8 +30,8 @@
  *           takes half a normal lunch.
  *
  * January and the fair lifts were revised on 17.12.2026: after --apply here, run
- * forecast-jan27.mjs, forecast-fairs27.mjs and forecast-eschborn27.mjs, in that
- * order, or their figures are lost.
+ * forecast-jan27.mjs, forecast-fairs27.mjs, forecast-eschborn27.mjs and
+ * forecast-spring27.mjs, in that order, or their figures are lost.
  *
  * Closures and the weekly opening pattern decide which shifts get a figure.
  *
@@ -73,7 +73,9 @@ const BASE_FROM = '2026-09-01', BASE_TO = '2026-10-31';
 const GROWTH_2027 = { Westend: 0.02, Eschborn: 0.05, Taunus: 0.15 };
 const SEASON_WINDOWS = { Eschborn: [['2024-11', '2025-10'], ['2025-11', '2026-10']], Westend: [['2025-11', '2026-10']], Taunus: [['2025-11', '2026-10']] };
 const SEASON_DAMP = { Taunus: 0.5 };
-/* Months left out of the season. Eschborn, March 2026: about a dozen lunches of
+/* Months left out of the season. (Since explained: a till clock ran ahead, and the
+   rows were corrected on 17.12.2026; the forecast was made before that.)
+   Eschborn, March 2026: about a dozen lunches of
    2.400–2.800 € while the dinners fell away — events or a lunch/dinner split,
    not a season. March 2025 was an ordinary month and stands alone. */
 const SEASON_SKIP = { Eschborn: ['2026-03'] };

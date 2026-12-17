@@ -15,6 +15,10 @@
  *    read by the clock alone, becomes a Sunday lunch. Trade before 06:00
  *    therefore belongs to the previous day's dinner. The archive shows why the
  *    hour is safe: 231 bills fall before 04:00, none between 04:00 and 11:00.
+ *  - The bill's own timestamp can be wrong. In spring 2026 one Eschborn device
+ *    closed its bills 8–9 hours ahead, so an evening landed on the next day's
+ *    lunch. The positions on those bills carry the true time, so they decide
+ *    which shift a bill belongs to; the bill's stamp only where it has none.
  *  - The bills are the record, and the opening hours in the settings are not.
  *    Those describe today: Eschborn's settings say lunch is closed on Friday,
  *    yet the archive holds forty-one Friday lunches at full trade before that
@@ -231,9 +235,24 @@ export function parseGdpduZip(zipBytes: Uint8Array): GdpduResult {
   /** Which shift each bill belongs to, so payments and taxes can follow it. */
   const invoiceKey = new Map<string, string>();
 
+  /** When each bill's first position was rung up, as "date time". */
+  const positionTime = new Map<string, string>();
+  const posRaw = member('invoiced_positions.csv');
+  const pos = posRaw ? readCsv(posRaw) : null;
+  if (pos) {
+    const cInv = idx(pos.header, 'invoice_id'), cDate = idx(pos.header, 'date'), cTime = idx(pos.header, 'time');
+    if (cInv >= 0 && cDate >= 0 && cTime >= 0) {
+      for (const r of pos.rows) {
+        if (!r[cDate] || !r[cTime]) continue;
+        const at = `${r[cDate]} ${r[cTime]}`, had = positionTime.get(r[cInv]);
+        if (!had || at < had) positionTime.set(r[cInv], at);
+      }
+    }
+  }
+
   let inconsistent = 0;
   for (const r of inv.rows) {
-    const date = r[iDate], time = r[iTime];
+    const [date, time] = positionTime.get(r[iId])?.split(' ') ?? [r[iDate], r[iTime]];
     if (!date || !time) continue;
     const key = slotKey(date, time);
     invoiceKey.set(r[iId], key);
@@ -257,9 +276,7 @@ export function parseGdpduZip(zipBytes: Uint8Array): GdpduResult {
   }
 
   /* ── In-house vs takeaway, from the positions. ── */
-  const posRaw = member('invoiced_positions.csv');
-  if (posRaw) {
-    const pos = readCsv(posRaw);
+  if (pos) {
     const cDate = idx(pos.header, 'date'), cTime = idx(pos.header, 'time');
     const cType = idx(pos.header, 'sales_type'), cGross = idx(pos.header, 'gross_amount');
     if (cDate >= 0 && cTime >= 0 && cType >= 0 && cGross >= 0) {
