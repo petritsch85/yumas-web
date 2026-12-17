@@ -1816,7 +1816,10 @@ export default function SalesReportsPage() {
   const { data: gmBills = [] } = useQuery({
     queryKey: ['group-monthly', 'bills'], enabled: groupMonthlyOn,
     queryFn: async () => {
-      const rows = await fetchAllRows('outgoing_bills', `issuing_location,shift_type,${DEPOSIT_COLUMNS}`, 'event_date');
+      /* Same rule as the daily sheet: a bill paid at the till is already in the
+         till's sales, and a Bewirtungsbeleg (BB…) is in its platform's. */
+      const rows = (await fetchAllRows('outgoing_bills', `issuing_location,shift_type,paid_in_store,${DEPOSIT_COLUMNS}`, 'event_date'))
+        .filter(r => r.paid_in_store === false && !String(r.invoice_number ?? '').startsWith('BB'));
       /* A deposit a final invoice already includes is not sales a second time. */
       const counted = supersededDeposits(rows as unknown as DepositRow[]);
       return (rows as unknown as DepositRow[]).filter(r => !counted.has(r.id)) as unknown as typeof rows;
