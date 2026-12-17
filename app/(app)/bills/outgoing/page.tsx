@@ -1157,12 +1157,18 @@ export default function OutgoingBillsPage() {
       // Already paid when the document is raised, so there is nothing
       // outstanding and nothing for the P&L's Bills row to collect.
       total_payable:    docKind === 'bewirtung' ? 0 : finalTotal,
-      // A Storno and the bill it cancels both drop out of sales.
-      status:           docKind === 'bewirtung' ? 'paid' : billType === 'storno' ? 'cancelled' : 'pending',
+      status:           docKind === 'bewirtung' ? 'paid' : 'pending',
       file_path:        storagePath,
       uploaded_by:      user?.id ?? null,
     }).select('id').single();
     if (dbErr) throw dbErr;
+
+    // A Storno and the bill it cancels both drop out of sales. Its own step, so
+    // the Storno is still saved where allow_cancelled_outgoing_bills.sql is missing.
+    if (inserted?.id && billType === 'storno') {
+      const { error: stErr } = await supabase.from('outgoing_bills').update({ status: 'cancelled' }).eq('id', inserted.id);
+      if (stErr) console.warn('Storno not marked as cancelled:', stErr.message);
+    }
 
     // Persist the exact payload the PDF was rendered from, so the recipient
     // details can be corrected and the PDF rebuilt later. Kept as a separate,
