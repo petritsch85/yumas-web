@@ -8,13 +8,31 @@ import { isRemitter } from './remitters';
 import { BILL_TYPES } from './document-types';
 import { skontoDeadline } from './skonto';
 
+/**
+ * A quote or order confirmation that must be paid before anything is delivered.
+ *
+ * Winterhalter's "Angebot 100294156" (17.12.2026) was a Vorkasse for a service
+ * visit and was set aside as a quote, although it was the only thing there was
+ * to pay. Such a document is filed as a bill; the final invoice later deducts it.
+ * Read from the extraction's flag, or failing that from the printed words.
+ */
+const PREPAY_WORDS = /vorkasse|vorauskasse|vorauszahlung/i;
+export const isPrepayment = (extracted: Record<string, unknown>) => {
+  const type = String(extracted.document_type ?? '').toLowerCase();
+  if (type !== 'quote' && type !== 'order_confirmation') return false;
+  return extracted.prepayment_requested === true
+    || PREPAY_WORDS.test(String(extracted.payment_method ?? ''))
+    || (Array.isArray(extracted.lines) && extracted.lines.some(l => PREPAY_WORDS.test(String((l as Record<string, unknown>)?.description ?? ''))));
+};
+
 /* What a document is decides whether it becomes a bill. The inbox also
    receives Lieferscheine, order confirmations and the like; filing those
-   would put payables in the ledger that nobody owes.
+   would put payables in the ledger that nobody owes — unless they ask for
+   Vorkasse (isPrepayment).
    Whether an extraction describes a bill — a missing type is read as one, the old behaviour. */
 export const isBillDocument = (extracted: Record<string, unknown>) => {
   const type = String(extracted.document_type ?? 'invoice').toLowerCase();
-  return (BILL_TYPES as readonly string[]).includes(type);
+  return (BILL_TYPES as readonly string[]).includes(type) || isPrepayment(extracted);
 };
 
 /* A bill forwarded twice — or a batch delivered again — must not appear
@@ -77,7 +95,10 @@ export async function fileBill(
      one the supplier printed. */
   const printedDue = (extracted.due_date as string | null) ?? null;
   const terms = (extracted.payment_method as string | null) ?? null;
-  let dueDate = resolveDueDate({ invoiceDate, dueDate: printedDue, terms });
+  const prepay = isPrepayment(extracted);
+  /* Vorkasse is due now: nothing is delivered until it is paid, whatever
+     standard terms the form also prints. */
+  let dueDate = prepay && !printedDue ? invoiceDate : resolveDueDate({ invoiceDate, dueDate: printedDue, terms });
   let dueSource: string | null =
     printedDue && dueDate === printedDue ? 'printed' : dueDate ? 'stated-term' : null;
   /* Skonto offered as a rate and a number of days, with no amount printed:
@@ -143,7 +164,10 @@ export async function fileBill(
     period_type:    periodType,
     period_start:   periodStart,
     period_end:     periodEnd,
-    notes:          skontoUnread ? 'Skonto angeboten, aber nicht gelesen — bitte auf der Rechnung prüfen.' : null,
+    notes:          [
+      prepay ? `Vorkasse (${extracted.document_type === 'quote' ? 'Angebot' : 'Auftragsbestätigung'} ${extracted.invoice_number ?? ''}) — wird mit der späteren Rechnung verrechnet; die Rechnung nur mit dem Restbetrag erfassen.` : null,
+      skontoUnread ? 'Skonto angeboten, aber nicht gelesen — bitte auf der Rechnung prüfen.' : null,
+    ].filter(Boolean).join(' ') || null,
   };
 
   /* The gross stays the invoice total; this is what the bank will show. The

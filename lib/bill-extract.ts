@@ -53,6 +53,7 @@ Return this exact JSON structure:
   "discount_percent": "number or null — the Skonto rate, as printed",
   "discount_days": "number or null — when the Skonto is given only as a number of days (\"2 % Skonto bei Zahlung innerhalb von 10 Tagen\" → 10)",
   "skonto_mentioned": "boolean — true whenever the invoice offers any Skonto at all, even if its figures could not be read",
+  "prepayment_requested": "boolean — true when the document asks to be paid before the goods or service are delivered (Vorkasse, Vorauskasse, Vorauszahlung), whatever its type",
   "suggested_category": "one of: Food Cost | Drinks Cost | Packaging | Software & Technology | Delivery Platform Fees | Repairs & Maintenance | Cleaning Services | Utilities | Rent | Labour | Marketing | Other",
   "prices_include_vat": "boolean — true when the amounts on the lines are printed including VAT (till receipts, web shops, invoices whose lines add up to the gross)",
   "invoice_discount_amount": "number or null — a Rabatt taken off the whole invoice below the lines, as printed. Not Skonto",
