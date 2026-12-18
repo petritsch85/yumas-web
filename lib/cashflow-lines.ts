@@ -67,6 +67,32 @@ const TAX_OFFICE = /\bFA\b|finanzamt/i;
 /** Payees that only carry other people's sales: their name says nothing about the cost. */
 const GO_BETWEEN = /paypal|amazon|otto payments|klarna|sparkasse/i;
 
+/**
+ * The staff line in four groups, as the user set them on 18.12.2026: pay to the
+ * people who work here (payroll, advances, expense refunds, freelancers who
+ * invoice their hours, a wage subsidy), the Krankenkassen's contributions less
+ * their U1/U2 refunds, the Lohnsteuer, and everything else — Minijob-Zentrale,
+ * Berufsgenossenschaft, Ausgleichsabgabe, Edenred, BVS, bank fees.
+ */
+export const STAFF_GROUPS: { key: string; label: string }[] = [
+  { key: 'staff',        label: 'Staff' },
+  { key: 'krankenkasse', label: 'Krankenkassen' },
+  { key: 'lohnsteuer',   label: 'Lohnsteuer' },
+  { key: 'other',        label: 'Other' },
+];
+/* Knappschaft-Bahn-See is the Minijob-Zentrale here, so it is tested first. */
+const STAFF_OTHER = /knappsc|minijob|rentenversicherung|berufsgenossenschaft|landeswohlfahrtsverband|edenred|\bbvs\b|entgelt f(ue|ü)r die berechtigte|lohn-ag/i;
+const HEALTH_INSURER = /krankenkasse|gesundheitskasse|\baok\b|\bdak\b|barmer|\bbkk\b|\bikk\b|\bhek\b|\bhkk\b|techniker|vivida|ersatzkasse/i;
+
+/** Which of STAFF_GROUPS a booking's staff part belongs to. */
+export function staffGroupOf(t: Pick<CashTx, 'counterparty' | 'description'>): string {
+  const who = String(t.counterparty ?? '');
+  if (TAX_OFFICE.test(who)) return 'lohnsteuer';
+  if (STAFF_OTHER.test(who)) return 'other';
+  if (HEALTH_INSURER.test(who)) return 'krankenkasse';
+  return 'staff';
+}
+
 export type CashTx = {
   id: string; counterparty: string | null; description: string | null;
   category: string | null; amount_cents: number; direction: string; bill_id: string | null;

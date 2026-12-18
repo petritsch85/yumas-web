@@ -3,7 +3,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect, Fragment } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { monthBalances, type StatementRow } from '@/lib/statement-chain';
-import { CASH_LINES, VAT_LINE, cashLineClassifier, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
+import { CASH_LINES, STAFF_GROUPS, VAT_LINE, cashLineClassifier, staffGroupOf, type CashBill, type CashLink, type CashTx } from '@/lib/cashflow-lines';
 import { supabase } from '@/lib/supabase-browser';
 import { DEPOSIT_COLUMNS, supersededDeposits, type DepositRow } from '@/lib/deposit-invoices';
 import { useActiveLocations, restaurantsOnly } from '@/lib/use-locations';
@@ -1177,6 +1177,8 @@ export default function SalesReportsPage() {
      much'; the question straight after is always 'to whom', so a cell opens
      into the suppliers behind it. */
   const [cogsDrill, setCogsDrill] = useState<{ part: string; colKey: string } | null>(null);
+  /** Cash flow staff costs opened into its four groups. */
+  const [staffSplit, setStaffSplit] = useState(false);
   /* The note under the group P&L explains how every line is built, which is
      worth having but not worth 140px of table every time the page opens. */
   const [showPnlNote, setShowPnlNote] = useState(false);
@@ -1928,6 +1930,8 @@ export default function SalesReportsPage() {
     const operating: Record<string, number> = {};
     /* The operating payments again, by P&L cost line: line → month → amount. */
     const lines: Record<string, Record<string, number>> = {};
+    /* The staff line again, by STAFF_GROUPS: group → month → amount. */
+    const staffGroups: Record<string, Record<string, number>> = {};
     /* VAT paid to or refunded by the tax office: an adjustment to sales, not a cost. */
     const vat: Record<string, number> = {};
     const financing: Record<string, number> = {};
@@ -1969,6 +1973,10 @@ export default function SalesReportsPage() {
           if (p.line === VAT_LINE) continue;
           const line = (lines[p.line] ??= {});
           line[month] = (line[month] ?? 0) + sign * p.amount;
+          if (p.line === 'staff') {
+            const g = (staffGroups[staffGroupOf(t as unknown as CashTx)] ??= {});
+            g[month] = (g[month] ?? 0) + sign * p.amount;
+          }
         }
         continue;
       }
@@ -2012,7 +2020,7 @@ export default function SalesReportsPage() {
       sales[month] = (sales[month] ?? 0) + v;
       financing[month] = (financing[month] ?? 0) - v;
     }
-    return { sales, otherIncome, operating, financing, lines, vat };
+    return { sales, otherIncome, operating, financing, lines, vat, staffGroups };
   }, [gmFinancing, gmWoltCapital, gmBalances, cashLines, cashParts]);
 
   /**
@@ -8541,15 +8549,22 @@ export default function SalesReportsPage() {
                       /** A zero here is a check that passed, and says so. */
                       zeroIsReconciled?: boolean;
                       /** Blue: a figure taken as printed from a company document, not calculated. */
-                      reported?: boolean } = {},
+                      reported?: boolean;
+                      /** Every figure opens and closes rows below the line (all months at once). */
+                      toggle?: { open: boolean; onClick: () => void; label: string };
+                      /** One step further in than indent. */
+                      indent2?: boolean } = {},
             ) => (
               <tr key={rowKey} className="border-b border-gray-100 hover:bg-gray-50/60 group"
                 style={{ backgroundColor: opts.bold ? '#f9fafb' : '#ffffff' }}>
-                <td className={'sticky left-0 z-10 px-4 whitespace-nowrap border-r border-gray-100 group-hover:bg-gray-50 transition-colors ' + (opts.bold ? 'py-1.5 text-xs font-bold text-gray-800' : 'py-1 text-[11px] text-gray-600') + (opts.indent ? ' pl-8' : '')}
+                <td className={'sticky left-0 z-10 px-4 whitespace-nowrap border-r border-gray-100 group-hover:bg-gray-50 transition-colors ' + (opts.bold ? 'py-1.5 text-xs font-bold text-gray-800' : 'py-1 text-[11px] text-gray-600') + (opts.indent2 ? ' pl-12' : opts.indent ? ' pl-8' : '')}
                   style={{ backgroundColor: opts.bold ? '#f9fafb' : '#ffffff' }}>
                   {label}
                   {opts.drill && cogsDrill?.part === opts.drill && (
                     <span className="ml-1 text-[10px] font-normal text-gray-400">by supplier ▾</span>
+                  )}
+                  {opts.toggle?.open && (
+                    <span className="ml-1 text-[10px] font-normal text-gray-400">{opts.toggle.label} ▾</span>
                   )}
                 </td>
                 {groupMonthCols.map(col => {
@@ -8579,7 +8594,13 @@ export default function SalesReportsPage() {
                       style={{ paddingLeft: 4, paddingRight: fy ? 6 : 8,
                         ...(open ? { backgroundColor: '#e0e7ff' }
                           : fy ? { backgroundColor: '#fffbeb', borderLeft: '1px solid #fde68a', borderRight: '1px solid #fde68a' } : {}) }}>
-                      {canDrill ? (
+                      {opts.toggle && v !== null && v !== 0 ? (
+                        <button onClick={opts.toggle.onClick}
+                          title={opts.toggle.open ? 'Hide the ' + opts.toggle.label : 'Show the ' + opts.toggle.label}
+                          className="hover:underline decoration-dotted cursor-pointer">
+                          {body}
+                        </button>
+                      ) : canDrill ? (
                         <button
                           onClick={() => setCogsDrill(open ? null : { part: opts.drill!, colKey: col.key })}
                           title={open ? 'Hide the suppliers' : 'Show the suppliers behind this figure'}
@@ -8673,8 +8694,10 @@ export default function SalesReportsPage() {
             const cashflowItems = (bucket: string, colKey: string) => {
               const prefix = colKey.startsWith('FY') ? colKey.slice(2) + '-' : colKey;
               const FINANCING = /darl\.-leistung|zinsr[üu]ckzahlung|gesellschafterdarlehen|darlehen vom/i;
-              /* One cost line: the operating payments that belong to it. */
-              const costLine = bucket.startsWith('line-') ? bucket.slice(5) : null;
+              /* One cost line: the operating payments that belong to it. A staff
+                 group is the staff line, narrowed to that group's payees. */
+              const staffGroup = bucket.startsWith('staff-') ? bucket.slice(6) : null;
+              const costLine = bucket.startsWith('line-') ? bucket.slice(5) : staffGroup ? 'staff' : null;
               const partOf = (t: Record<string, unknown>, line: string) =>
                 (cashParts?.(t as unknown as CashTx) ?? [])
                   .filter(p => p.line === line).reduce((s, p) => s + p.amount, 0);
@@ -8696,6 +8719,7 @@ export default function SalesReportsPage() {
                   : isIn ? (String(t.category ?? '').startsWith('S - ') ? 'sales' : 'otherIncome')
                   : 'operating';
                 return (costLine ? where === 'operating' : bucket === 'vat' ? !isFin : where === bucket)
+                  && (!staffGroup || staffGroupOf(t as unknown as CashTx) === staffGroup)
                   && Math.abs(value(t)) >= 0.005;
               });
 
@@ -9378,7 +9402,22 @@ export default function SalesReportsPage() {
                       {Object.keys(groupCashflow.otherIncome).length > 0 && valueLine(
                         'cf-other', 'Other income (uncategorised)', otherIncome, { indent: true, drill: 'cf-otherIncome' })}
                       {drillRows('cf-otherIncome')}
-                      {CASH_LINES.flatMap(l => [
+                      {CASH_LINES.flatMap(l => l.key === 'staff' ? [
+                        /* Staff costs opens into its four groups, each of which
+                           opens into its payees for the month clicked. */
+                        valueLine('cf-line-staff', l.label, monthOrYear(groupCashflow.lines.staff ?? {}), {
+                          indent: true,
+                          toggle: { open: staffSplit, label: 'by type', onClick: () => {
+                            if (staffSplit && cogsDrill?.part.startsWith('cf-staff-')) setCogsDrill(null);
+                            setStaffSplit(v => !v);
+                          } },
+                        }),
+                        ...(staffSplit ? STAFF_GROUPS.flatMap(g => [
+                          valueLine('cf-staff-' + g.key, g.label, monthOrYear(groupCashflow.staffGroups[g.key] ?? {}),
+                            { indent2: true, drill: 'cf-staff-' + g.key }),
+                          ...drillRows('cf-staff-' + g.key),
+                        ]) : []),
+                      ] : [
                         valueLine('cf-line-' + l.key, l.label, monthOrYear(groupCashflow.lines[l.key] ?? {}),
                           { indent: true, drill: 'cf-line-' + l.key }),
                         ...drillRows('cf-line-' + l.key),
