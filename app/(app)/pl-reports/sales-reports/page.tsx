@@ -341,17 +341,10 @@ const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONT
  * No split into food, drinks and packaging yet (agreed 09.11.2026).
  *
  * 2027 (agreed 20.12.2026): 71 % in January, then a quarter point more every
- * month, up to 73.75 % in December, for the initiatives planned.
+ * month, up to 73.75 % in December, for the initiatives planned. December 2026
+ * has none: its COGS are the bills as they come in, as the owner wants it.
  */
-const GM_FORECAST: Record<string, number> = {
-  '2026-12': 69, // October 69.0 %, November 69.4 %
-  ...Object.fromEntries(MONTHS_2027.map((m, i) => [m, 71 + i * 0.25])),
-};
-
-/** How a forecast month's COGS divide, where we say so: the bills of September to November 2026. */
-const COGS_SPLIT: Record<string, { food: number; drinks: number; packaging: number }> = {
-  '2026-12': { food: 0.845, drinks: 0.125, packaging: 0.03 },
-};
+const GM_FORECAST: Record<string, number> = Object.fromEntries(MONTHS_2027.map((m, i) => [m, 71 + i * 0.25]));
 
 /**
  * SG&A expected for a month whose bills are still coming in, keyed line|month.
@@ -8555,19 +8548,6 @@ export default function SalesReportsPage() {
               if (actual === null && !fc.length) return null;
               return (actual ?? 0) + fc.reduce((t, v) => t + v, 0);
             };
-            /** Forecast months of a column that carry a split into food, drinks and packaging. */
-            const splitMonths = (colKey: string) => Object.keys(COGS_SPLIT)
-              .filter(m => (colKey.startsWith('FY') ? m.startsWith(colKey.slice(2)) : m === colKey) && gmDriver(m) !== null);
-            /** The three COGS lines: the bills, plus the split of any forecast month that has one. */
-            const cogsParts = (colKey: string): CogsBucket | null => {
-              const split = splitMonths(colKey);
-              const booked = cogsFor(colKey);
-              if (!split.length) return booked;
-              return split.reduce<CogsBucket>((a, m) => {
-                const v = cogsForecastMonth(m) ?? 0, s = COGS_SPLIT[m];
-                return { food: a.food + v * s.food, drinks: a.drinks + v * s.drinks, packaging: a.packaging + v * s.packaging, total: a.total + v };
-              }, booked ?? { food: 0, drinks: 0, packaging: 0, total: 0 });
-            };
             /** Whether a column's COGS rests on the margin forecast, wholly or in part. */
             const cogsIsForecast = (colKey: string) =>
               colKey.startsWith('FY') ? forecastCogsMonths(colKey.slice(2)).length > 0 : gmDriver(colKey) !== null;
@@ -8668,7 +8648,7 @@ export default function SalesReportsPage() {
             );
 
             const cogsPart = (pick: (c: CogsBucket) => number) => (colKey: string) => {
-              const c = cogsParts(colKey);
+              const c = cogsFor(colKey);
               return c ? pick(c) : null;
             };
 
@@ -9390,11 +9370,11 @@ export default function SalesReportsPage() {
                       {block('dinner', 'Net sales · Dinner', b => b.dinner)}
                       {block('total',  'Net sales · Total',  b => b.total, true)}
                       {headingRow('cogs-head', 'COGS')}
-                      {valueLine('cogs-food',      'Food Cost',   cogsPart(c => c.food),      { indent: true, drill: 'food', forecast: c => splitMonths(c).length > 0 })}
+                      {valueLine('cogs-food',      'Food Cost',   cogsPart(c => c.food),      { indent: true, drill: 'food' })}
                       {drillRows('food')}
-                      {valueLine('cogs-drinks',    'Drinks Cost', cogsPart(c => c.drinks),    { indent: true, drill: 'drinks', forecast: c => splitMonths(c).length > 0 })}
+                      {valueLine('cogs-drinks',    'Drinks Cost', cogsPart(c => c.drinks),    { indent: true, drill: 'drinks' })}
                       {drillRows('drinks')}
-                      {valueLine('cogs-packaging', 'Packaging',   cogsPart(c => c.packaging), { indent: true, drill: 'packaging', forecast: c => splitMonths(c).length > 0 })}
+                      {valueLine('cogs-packaging', 'Packaging',   cogsPart(c => c.packaging), { indent: true, drill: 'packaging' })}
                       {drillRows('packaging')}
                       {valueLine('cogs-total',     'Total',       cogsTotal,                  { bold: true, drill: 'total', forecast: cogsIsForecast })}
                       {drillRows('total')}
