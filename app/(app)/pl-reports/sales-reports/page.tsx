@@ -340,12 +340,12 @@ const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONT
  * 2027 show 792 € of COGS a month and a 99.7 % margin.
  * No split into food, drinks and packaging yet (agreed 09.11.2026).
  *
- * 2027 (agreed 20.12.2026): 70 % in January, then a quarter point more every
- * month, up to 72.75 % in December, for the initiatives planned.
+ * 2027 (agreed 20.12.2026): 71 % in January, then a quarter point more every
+ * month, up to 73.75 % in December, for the initiatives planned.
  */
 const GM_FORECAST: Record<string, number> = {
   '2026-12': 69, // October 69.0 %, November 69.4 %
-  ...Object.fromEntries(MONTHS_2027.map((m, i) => [m, 70 + i * 0.25])),
+  ...Object.fromEntries(MONTHS_2027.map((m, i) => [m, 71 + i * 0.25])),
 };
 
 /** How a forecast month's COGS divide, where we say so: the bills of September to November 2026. */
