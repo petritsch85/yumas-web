@@ -268,6 +268,12 @@ const LEVY_PAYEE = /berufsgenossenschaft|\bBGN\b|landeswohlfahrtsverband|integra
 /** The twelve months of 2027, for the cost forecast below. */
 const MONTHS_2027 = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`);
 
+/** Months set one by one (agreed 20.12.2026): shown as they stand, outside the band. */
+const STAFF_SET: Record<string, number> = {
+  '2026-12': 112500,
+  '2027-01': 114000, '2027-02': 115000, '2027-03': 116000,
+};
+
 const STAFF_PLACEHOLDER: Record<string, number> = {
   '2026-09': 110000,
   '2026-10': 103000,
@@ -276,6 +282,7 @@ const STAFF_PLACEHOLDER: Record<string, number> = {
      bounds in STAFF_BAND_2027 against that month's sales. Includes the levies
      and the invoiced staff. */
   ...Object.fromEntries(MONTHS_2027.map(m => [m, 104650])),
+  ...STAFF_SET,
 };
 
 /**
@@ -8856,7 +8863,7 @@ export default function SalesReportsPage() {
                 : 'Lohn + SV (FiBu-Journal)';
               return (entered === null
                 ? rows
-                : [{ name: label, net: entered, bills: 0 }, ...staffLevies(colKey).map(l => ({ ...l, bills: 0 })), ...rows]
+                : [{ name: label, net: entered - staffBillsInTyped(colKey), bills: 0 }, ...staffLevies(colKey).map(l => ({ ...l, bills: 0 })), ...rows]
               ).sort((a, z) => z.net - a.net);
             };
 
@@ -9044,7 +9051,7 @@ export default function SalesReportsPage() {
               if (filed !== undefined) return { value: filed, filed: true };
               const typed = STAFF_PLACEHOLDER[month];
               if (typed === undefined) return null;
-              if (!MONTHS_2027.includes(month)) return { value: typed, filed: false };
+              if (!MONTHS_2027.includes(month) || month in STAFF_SET) return { value: typed, filed: false };
               const sales = grandTotal(month).total;
               const value = sales > 0
                 ? Math.max(STAFF_BAND_2027.minEur,
@@ -9079,6 +9086,11 @@ export default function SalesReportsPage() {
               return [...by].map(([name, net]) => ({ name, net }));
             };
 
+            /** Invoiced staff of the months still typed: part of the typed figure, not on top of it. */
+            const staffBillsInTyped = (colKey: string) => payrollMonths(colKey)
+              .filter(m => payrollMonth(m)?.filed === false)
+              .reduce((s, m) => s + (groupStaffBills[m] ?? 0), 0);
+
             /** What the invoiced part of staff costs came to for a column. */
             const staffFromBills = (colKey: string): number | null => {
               if (!colKey.startsWith('FY')) {
@@ -9102,7 +9114,7 @@ export default function SalesReportsPage() {
               const entered = staffPlaceholder(colKey);
               const billed = staffFromBills(colKey);
               if (entered === null && billed === null) return null;
-              return (entered ?? 0) + (billed ?? 0) + staffLevies(colKey).reduce((s, l) => s + l.net, 0);
+              return (entered ?? 0) + (billed ?? 0) - staffBillsInTyped(colKey) + staffLevies(colKey).reduce((s, l) => s + l.net, 0);
             };
             /** Red while any payroll behind it is still a figure somebody typed. */
             const staffIsAssumed = (colKey: string) => payrollTyped(colKey);
