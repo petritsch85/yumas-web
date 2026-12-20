@@ -680,8 +680,17 @@ export default function OutgoingBillsPage() {
      downstream — MwSt, totals, the stored bill — stays in net terms. */
   const adHocNet = useCallback((l: { amount: string; vat: AdHocVat }) => {
     const v = parseFloat(l.amount) || 0;
-    return adHocGross ? netFromGross(v, l.vat) : v;
-  }, [adHocGross]);
+    if (adHocGross) return netFromGross(v, l.vat);
+    /* A line typed as the till receipt's net (785.71) means its gross (935.00).
+       Taken to the cent it comes back as 934.99 and the bill is a cent off. */
+    if (l.vat === 7 || l.vat === 19) {
+      for (const r of tillReceipts) {
+        const exact = (parseFloat(l.vat === 19 ? r.b19 : r.b7) || 0) / (1 + l.vat / 100);
+        if (exact > 0 && round2(exact) === v) return exact;
+      }
+    }
+    return v;
+  }, [adHocGross, tillReceipts]);
 
   const { net0: ahNetto0, net7: ahNetto7, net19: ahNetto19 } = splitAdHocNet(
     adHocLines.map(l => ({ amountNetto: adHocNet(l), vat: l.vat })),
@@ -1882,7 +1891,7 @@ export default function OutgoingBillsPage() {
         ...(editAmounts.mode === 'adhoc' ? {
           adHocLines: editAmounts.adHocLines
             .filter(l => l.description.trim() || parseFloat(l.amountNetto))
-            .map(l => ({ description: l.description.trim(), amountNetto: round2(parseFloat(l.amountNetto) || 0), vat: l.vat })),
+            .map(l => ({ description: l.description.trim(), amountNetto: Math.round((parseFloat(l.amountNetto) || 0) * 1e4) / 1e4, vat: l.vat })),
           /* Written every time, removed when zero: left out, the stored layout's
              old tip came back onto the rebuilt PDF while the table showed none. */
           trinkgeld: d.tips > 0 ? round2(d.tips) : undefined,
