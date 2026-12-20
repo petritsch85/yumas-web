@@ -329,6 +329,9 @@ const SGA_PLACEHOLDER: Record<string, number> = {
   /* November 2026 (agreed 02.12.2026): rent as in Sep/Oct, utilities 5k. */
   'rent|2026-11':      28886.02,
   'utilities|2026-11': 5000,
+  /* December 2026 (20.12.2026): the same. */
+  'rent|2026-12':      28886.02,
+  'utilities|2026-12': 5000,
   ...Object.fromEntries(MONTHS_2027.flatMap(m => Object.entries(SGA_FORECAST_2027).map(([k, v]) => [`${k}|${m}`, v]))),
 };
 
@@ -338,7 +341,10 @@ const SGA_PLACEHOLDER: Record<string, number> = {
  * rate (agreed 02.12.2026) — only Amex's statement had arrived, which would
  * have shown a fraction of the month's fees as if it were all of them.
  */
-const PAYMENT_FEE_RATE_FROM: Record<string, string[]> = { '2026-11': ['2026-09', '2026-10'] };
+const PAYMENT_FEE_RATE_FROM: Record<string, string[]> = {
+  '2026-11': ['2026-09', '2026-10'],
+  '2026-12': ['2026-09', '2026-10'],
+};
 
 /** Payment provider fees forecast as a share of net sales, in %, per month. */
 const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONTHS_2027.map(m => [m, 1]));
@@ -357,7 +363,37 @@ const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONT
  * 2027 (agreed 20.12.2026): 70 % in January, then a quarter point more every
  * month, up to 72.75 % in December, for the initiatives planned.
  */
-const GM_FORECAST: Record<string, number> = Object.fromEntries(MONTHS_2027.map((m, i) => [m, 70 + i * 0.25]));
+const GM_FORECAST: Record<string, number> = {
+  '2026-12': 69, // October 69.0 %, November 69.4 %
+  ...Object.fromEntries(MONTHS_2027.map((m, i) => [m, 70 + i * 0.25])),
+};
+
+/** How a forecast month's COGS divide, where we say so: the bills of September to November 2026. */
+const COGS_SPLIT: Record<string, { food: number; drinks: number; packaging: number }> = {
+  '2026-12': { food: 0.845, drinks: 0.125, packaging: 0.03 },
+};
+
+/**
+ * SG&A expected for a month whose bills are still coming in, keyed line|month.
+ *
+ * The line shows this or what is booked, whichever is more, until the month is
+ * closed; from then on the bills alone. December 2026 (20.12.2026), from
+ * September to November without one-offs: software without September's hardware,
+ * repairs without the Lufttechnik Wartung and the G + K vehicle; other is the
+ * usual 1.7k plus Gothaer's 3.7k insurance, booked already.
+ */
+const SGA_EXPECTED: Record<string, number> = {
+  'software|2026-12':  2700,
+  'delivery|2026-12':  650,
+  'cleaning|2026-12':  2000,
+  'marketing|2026-12': 2400,
+  'repairs|2026-12':   4000,
+  'other|2026-12':     5400,
+};
+
+/** A month stays open to the 10th of the next one: its last bills arrive in those days. */
+const firstOpenMonth = () => new Date(Date.now() - 10 * 864e5)
+  .toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' }).slice(0, 7);
 
 /** What SG&A came to in one month, split by line. */
 type OpexBucket = { lines: Record<string, number>; total: number };
@@ -8516,10 +8552,10 @@ export default function SalesReportsPage() {
             };
 
             /* ── The cost forecast: a margin per month drives COGS ──────────── */
-            /** The margin set for a month, until the month is over and its bills are in — then they win. */
-            const runningMonth = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' }).slice(0, 7);
+            /** The margin set for a month, until the month is closed and its bills are in — then they win. */
+            const openFrom = firstOpenMonth();
             const gmDriver = (colKey: string): number | null =>
-              colKey.startsWith('FY') || (colKey < runningMonth && groupCogs[colKey]) ? null : (GM_FORECAST[colKey] ?? null);
+              colKey.startsWith('FY') || (colKey < openFrom && groupCogs[colKey]) ? null : (GM_FORECAST[colKey] ?? null);
             const cogsForecastMonth = (month: string): number | null => {
               const g = gmDriver(month);
               return g === null ? null : grandTotal(month).total * (1 - g / 100);
@@ -8538,6 +8574,19 @@ export default function SalesReportsPage() {
               const fc = forecastCogsMonths(colKey.slice(2)).map(cogsForecastMonth).filter((v): v is number => v !== null);
               if (actual === null && !fc.length) return null;
               return (actual ?? 0) + fc.reduce((t, v) => t + v, 0);
+            };
+            /** Forecast months of a column that carry a split into food, drinks and packaging. */
+            const splitMonths = (colKey: string) => Object.keys(COGS_SPLIT)
+              .filter(m => (colKey.startsWith('FY') ? m.startsWith(colKey.slice(2)) : m === colKey) && gmDriver(m) !== null);
+            /** The three COGS lines: the bills, plus the split of any forecast month that has one. */
+            const cogsParts = (colKey: string): CogsBucket | null => {
+              const split = splitMonths(colKey);
+              const booked = cogsFor(colKey);
+              if (!split.length) return booked;
+              return split.reduce<CogsBucket>((a, m) => {
+                const v = cogsForecastMonth(m) ?? 0, s = COGS_SPLIT[m];
+                return { food: a.food + v * s.food, drinks: a.drinks + v * s.drinks, packaging: a.packaging + v * s.packaging, total: a.total + v };
+              }, booked ?? { food: 0, drinks: 0, packaging: 0, total: 0 });
             };
             /** Whether a column's COGS rests on the margin forecast, wholly or in part. */
             const cogsIsForecast = (colKey: string) =>
@@ -8639,7 +8688,7 @@ export default function SalesReportsPage() {
             );
 
             const cogsPart = (pick: (c: CogsBucket) => number) => (colKey: string) => {
-              const c = cogsFor(colKey);
+              const c = cogsParts(colKey);
               return c ? pick(c) : null;
             };
 
@@ -8980,14 +9029,19 @@ export default function SalesReportsPage() {
               return months.reduce<OpexBucket>((acc, [, v]) => add(acc, v), { lines: {}, total: 0 });
             };
 
-            /** A figure entered by hand for this line and column, if there is one. */
-            const sgaPlaceholder = (key: string, colKey: string): number | null => {
-              if (!colKey.startsWith('FY')) return SGA_PLACEHOLDER[`${key}|${colKey}`] ?? null;
-              const year = colKey.slice(2);
-              const hits = Object.entries(SGA_PLACEHOLDER)
-                .filter(([k]) => { const [lk, m] = k.split('|'); return lk === key && m.startsWith(year); });
-              return hits.length ? hits.reduce((s, [, v]) => s + v, 0) : null;
+            /** A figure entered for this line and month: for good, or while the month is open and little is booked. */
+            const sgaPlaceholder = (key: string, month: string): number | null => {
+              const entered = SGA_PLACEHOLDER[`${key}|${month}`];
+              if (entered !== undefined) return entered;
+              const expected = SGA_EXPECTED[`${key}|${month}`];
+              if (expected === undefined || month < openFrom) return null;
+              return expected > (groupOpex[month]?.lines[key] ?? 0) ? expected : null;
             };
+            /** The months of a column that have costs at all. */
+            const costMonths = (colKey: string) => (colKey.startsWith('FY')
+              ? Array.from({ length: 12 }, (_, i) => `${colKey.slice(2)}-${String(i + 1).padStart(2, '0')}`)
+              : [colKey]).filter(m => m >= COGS_FROM);
+            const sgaAssumed = (key: string, colKey: string) => costMonths(colKey).some(m => sgaPlaceholder(key, m) !== null);
 
             /** The providers' cut for a month, or a year's worth of months. */
             /* A month still to come: its share of the forecast sales, until the
@@ -9024,20 +9078,23 @@ export default function SalesReportsPage() {
 
             /* Blank, not zero, where no bill carried the category: see SGA_LINES.
                A placeholder stands in for the whole line, not beside it. */
-            const sgaLine = (key: string) => (colKey: string) => {
-              const entered = sgaPlaceholder(key, colKey);
+            const sgaMonth = (key: string, month: string): number | null => {
+              const entered = sgaPlaceholder(key, month);
               if (entered !== null) return entered;
               /* The one line the bills cannot supply — it comes off the
                  providers' own statements. See SGA_LINES. */
-              if (key === 'payment_fees') return paymentFees(colKey);
-              const o = opexFor(colKey);
-              if (!o) return null;
-              return o.lines[key] ?? null;
+              if (key === 'payment_fees') return paymentFees(month);
+              return groupOpex[month]?.lines[key] ?? null;
+            };
+            /* A year is the sum of its months, each on its own footing: rent typed
+               for November does not replace the rent billed in September. */
+            const sgaLine = (key: string) => (colKey: string) => {
+              const hits = costMonths(colKey).map(m => sgaMonth(key, m)).filter((v): v is number => v !== null);
+              return hits.length ? hits.reduce((t, v) => t + v, 0) : null;
             };
             const sgaTotal = (colKey: string) => {
-              const anyEntered = SGA_LINES.some(l => sgaPlaceholder(l.key, colKey) !== null);
-              if (!opexFor(colKey) && !anyEntered && paymentFees(colKey) === null) return null;
-              return SGA_LINES.reduce((t, l) => t + (sgaLine(l.key)(colKey) ?? 0), 0);
+              const hits = SGA_LINES.map(l => sgaLine(l.key)(colKey)).filter((v): v is number => v !== null);
+              return hits.length ? hits.reduce((t, v) => t + v, 0) : null;
             };
 
             /**
@@ -9360,11 +9417,11 @@ export default function SalesReportsPage() {
                       {block('dinner', 'Net sales · Dinner', b => b.dinner)}
                       {block('total',  'Net sales · Total',  b => b.total, true)}
                       {headingRow('cogs-head', 'COGS')}
-                      {valueLine('cogs-food',      'Food Cost',   cogsPart(c => c.food),      { indent: true, drill: 'food' })}
+                      {valueLine('cogs-food',      'Food Cost',   cogsPart(c => c.food),      { indent: true, drill: 'food', forecast: c => splitMonths(c).length > 0 })}
                       {drillRows('food')}
-                      {valueLine('cogs-drinks',    'Drinks Cost', cogsPart(c => c.drinks),    { indent: true, drill: 'drinks' })}
+                      {valueLine('cogs-drinks',    'Drinks Cost', cogsPart(c => c.drinks),    { indent: true, drill: 'drinks', forecast: c => splitMonths(c).length > 0 })}
                       {drillRows('drinks')}
-                      {valueLine('cogs-packaging', 'Packaging',   cogsPart(c => c.packaging), { indent: true, drill: 'packaging' })}
+                      {valueLine('cogs-packaging', 'Packaging',   cogsPart(c => c.packaging), { indent: true, drill: 'packaging', forecast: c => splitMonths(c).length > 0 })}
                       {drillRows('packaging')}
                       {valueLine('cogs-total',     'Total',       cogsTotal,                  { bold: true, drill: 'total', forecast: cogsIsForecast })}
                       {drillRows('total')}
@@ -9386,7 +9443,7 @@ export default function SalesReportsPage() {
                           indent: true,
                           /* A placeholder has no bills behind it to open. */
                           drill: 'sga-' + l.key,
-                          assumed: colKey => sgaPlaceholder(l.key, colKey) !== null
+                          assumed: colKey => sgaAssumed(l.key, colKey)
                             || (l.key === 'payment_fees' && !colKey.startsWith('FY') && !!PAYMENT_FEE_RATE_FROM[colKey] && feeForecast(colKey) !== null),
                           forecast: l.key === 'payment_fees' ? feesAreForecast : undefined,
                         }),
