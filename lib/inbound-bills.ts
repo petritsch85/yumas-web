@@ -25,14 +25,29 @@ export const isPrepayment = (extracted: Record<string, unknown>) => {
     || (Array.isArray(extracted.lines) && extracted.lines.some(l => PREPAY_WORDS.test(String((l as Record<string, unknown>)?.description ?? ''))));
 };
 
+/**
+ * A fine or an official fee: a demand for money that calls itself something else.
+ *
+ * Wiesbaden's "Zeugenfragebogen" of 26.11.2026 asked for 30 € within a week and
+ * was set aside as "other", as two fines before it had been. Read from the
+ * extraction's flag, or failing that from a fine named on its lines.
+ */
+const FINE_WORDS = /bu(?:ß|ss)geld|geldbu(?:ß|ss)e|verwarn(?:ungs)?geld|strafzettel/i;
+export const isOfficialCharge = (extracted: Record<string, unknown>) => {
+  if (String(extracted.document_type ?? '').toLowerCase() !== 'other') return false;
+  if (!(Number(extracted.gross_amount) > 0)) return false;
+  return extracted.official_charge === true
+    || (Array.isArray(extracted.lines) && extracted.lines.some(l => FINE_WORDS.test(String((l as Record<string, unknown>)?.description ?? ''))));
+};
+
 /* What a document is decides whether it becomes a bill. The inbox also
    receives Lieferscheine, order confirmations and the like; filing those
    would put payables in the ledger that nobody owes — unless they ask for
-   Vorkasse (isPrepayment).
+   Vorkasse (isPrepayment) or are a fine or official fee (isOfficialCharge).
    Whether an extraction describes a bill — a missing type is read as one, the old behaviour. */
 export const isBillDocument = (extracted: Record<string, unknown>) => {
   const type = String(extracted.document_type ?? 'invoice').toLowerCase();
-  return (BILL_TYPES as readonly string[]).includes(type) || isPrepayment(extracted);
+  return (BILL_TYPES as readonly string[]).includes(type) || isPrepayment(extracted) || isOfficialCharge(extracted);
 };
 
 /* A bill forwarded twice — or a batch delivered again — must not appear
@@ -166,6 +181,7 @@ export async function fileBill(
     period_end:     periodEnd,
     notes:          [
       prepay ? `Vorkasse (${extracted.document_type === 'quote' ? 'Angebot' : 'Auftragsbestätigung'} ${extracted.invoice_number ?? ''}) — wird mit der späteren Rechnung verrechnet; die Rechnung nur mit dem Restbetrag erfassen.` : null,
+      isOfficialCharge(extracted) ? 'Bußgeld / behördliche Gebühr — keine Vorsteuer.' : null,
       skontoUnread ? 'Skonto angeboten, aber nicht gelesen — bitte auf der Rechnung prüfen.' : null,
     ].filter(Boolean).join(' ') || null,
   };

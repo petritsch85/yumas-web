@@ -54,6 +54,7 @@ Return this exact JSON structure:
   "discount_days": "number or null — when the Skonto is given only as a number of days (\"2 % Skonto bei Zahlung innerhalb von 10 Tagen\" → 10)",
   "skonto_mentioned": "boolean — true whenever the invoice offers any Skonto at all, even if its figures could not be read",
   "prepayment_requested": "boolean — true when the document asks to be paid before the goods or service are delivered (Vorkasse, Vorauskasse, Vorauszahlung), whatever its type",
+  "official_charge": "boolean — true when a public authority demands a fine or a fee on this document (see document_type other)",
   "suggested_category": "one of: Food Cost | Drinks Cost | Packaging | Software & Technology | Delivery Platform Fees | Repairs & Maintenance | Cleaning Services | Utilities | Rent | Labour | Marketing | Other",
   "prices_include_vat": "boolean — true when the amounts on the lines are printed including VAT (till receipts, web shops, invoices whose lines add up to the gross)",
   "invoice_discount_amount": "number or null — a Rabatt taken off the whole invoice below the lines, as printed. Not Skonto",
@@ -78,6 +79,7 @@ document_type — decide this first. The mailbox also receives documents that ar
 - reminder: Zahlungserinnerung / Mahnung about an invoice already sent
 - statement: Kontoauszug, Kontoübersicht, Saldenbestätigung, open-items list
 - other: anything else (price lists, newsletters, contracts, terms, payslips …)
+Fines and official fees are "other" with official_charge true: a Verwarngeld, Bußgeldbescheid, Strafzettel or Gebührenbescheid from a city, police, court, Ordnungsamt, chamber or other public authority, German or foreign, that names an amount to pay — also when the letter is at the same time a questionnaire (Zeugenfragebogen, Anhörungsbogen) that can be settled by paying. invoice_number is the Aktenzeichen, vat_amount 0, net_amount = gross_amount, and payment_method copies the deadline as printed ("innerhalb einer Woche …"). official_charge is false when nothing is to be paid, for taxes and social security contributions (Finanzamt, Krankenkasse, Minijob-Zentrale), and for anything from a private company
 The title printed on the document is the strongest signal ("Rechnung", "Lieferschein", …). A Lieferschein that also says "Rechnung folgt" is a delivery_note; a combined "Lieferschein / Rechnung" with a total due is an invoice. For anything other than invoice or credit_note, still fill in the other fields as far as the document allows.
 
 Rules:

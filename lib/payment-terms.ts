@@ -128,13 +128,19 @@ const AUTO_COLLECTED = /lastschrift|einzug|direct\s*debit|sepa[- ]?(?:dd|lastsch
  * "14 Tage netto", "zahlbar innerhalb von 30 Tagen", "Zahlungsziel 21 Tage".
  * Returns the number of days, or null where the text states none.
  */
+const WEEKS: Record<string, number> = { einer: 1, zwei: 2, drei: 3, vier: 4, sechs: 6 };
+
 export function netDays(text: string | null | undefined): number | null {
   if (!text) return null;
   const m = text.match(/(?:innerhalb\s*(?:von\s*)?)?(\d{1,3})\s*(?:kalender)?tage?n?\b|\bnetto\s*(\d{1,3})\b|\bnet\s*(\d{1,3})\b/i);
   const n = m ? Number(m[1] ?? m[2] ?? m[3]) : NaN;
   // A "3 % innerhalb 8 Tagen" discount line is not the payment term itself,
   // but taking the number is still closer than having no date at all.
-  return Number.isFinite(n) && n > 0 && n <= 180 ? n : null;
+  if (Number.isFinite(n)) return n > 0 && n <= 180 ? n : null;
+  // Authorities write it out: "innerhalb einer Woche", "spätestens vier Wochen nach Zustellung".
+  const w = text.match(/(?:innerhalb|binnen|sp[äa]testens)\s+(?:von\s+)?(\d{1,2}|einer|zwei|drei|vier|sechs)\s+wochen?\b/i);
+  if (w) return 7 * (Number(w[1]) || WEEKS[w[1].toLowerCase()]);
+  return /(?:innerhalb|binnen|sp[äa]testens)\s+(?:von\s+)?eine[sm]\s+monats?\b/i.test(text) ? 30 : null;
 }
 
 const addDays = addDaysTo;
