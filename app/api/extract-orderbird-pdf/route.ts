@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { NextRequest, NextResponse } from 'next/server';
+import { extractText, getDocumentProxy } from 'unpdf';
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -76,6 +77,19 @@ function extractJSONObject(text: string): string {
   return text.slice(start).trim();
 }
 
+/**
+ * How many pages the receipt itself takes: up to the till's TSS signature block.
+ * Orderbird puts blank entertainment fields and the card slip after it, which
+ * are nobody's business on a customer's bill. 0 = not recognised, keep all.
+ */
+async function receiptPageCount(pdfBase64: string): Promise<number> {
+  try {
+    const pdf = await getDocumentProxy(new Uint8Array(Buffer.from(pdfBase64, 'base64')));
+    const { text } = await extractText(pdf, { mergePages: false });
+    return text.reduce((last, t, i) => /\bTS[SE]\b/.test(t) ? i + 1 : last, 0);
+  } catch { return 0; }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const { pdfBase64 } = await req.json();
@@ -111,7 +125,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Could not parse receipt data from PDF' }, { status: 422 });
     }
 
-    return NextResponse.json({ data: extracted });
+    return NextResponse.json({ data: extracted, receiptPages: await receiptPageCount(pdfBase64) });
   } catch (err: any) {
     console.error('Orderbird PDF extraction error:', err);
     return NextResponse.json({ error: err.message ?? 'Extraction failed' }, { status: 500 });

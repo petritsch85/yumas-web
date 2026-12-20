@@ -12,6 +12,7 @@ import {
 import type { BillData, LineItem } from '@/components/bills/BillDocument';
 import { splitAdHocNet, EVENT_EFFECTIVE_RATE, type AdHocVat, netFromGross } from '@/lib/event-vat';
 import { paidPerRate, tillPaidTotals, type TillPaid } from '@/lib/till-paid';
+import { appendReceipts, firstPages, type ReceiptFile } from '@/lib/till-paid-pdf';
 import { useT } from '@/lib/i18n';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -488,7 +489,7 @@ export default function OutgoingBillsPage() {
   const anzahlungPickerRef = useRef<HTMLDivElement>(null);
 
   // Till receipts of the same evening: paid already, so taken off the bill
-  const [tillReceipts,   setTillReceipts]   = useState<{ id: string; ref: string; date: string; b7: string; b19: string }[]>([]);
+  const [tillReceipts,   setTillReceipts]   = useState<{ id: string; ref: string; date: string; b7: string; b19: string; file?: ReceiptFile }[]>([]);
   const [readingTill,    setReadingTill]    = useState(false);
   const [tillNote,       setTillNote]       = useState<string | null>(null);
   const tillInputRef = useRef<HTMLInputElement>(null);
@@ -1117,7 +1118,8 @@ export default function OutgoingBillsPage() {
     setTillNote(null);
     try {
       const isPdfFile = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-      let res: Response;
+      const toBytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      let res: Response, receipt: ReceiptFile;
       if (isPdfFile) {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -1125,21 +1127,24 @@ export default function OutgoingBillsPage() {
           reader.onload = (e) => resolve(e.target?.result as string);
           reader.readAsDataURL(file);
         });
+        receipt = { kind: 'pdf', bytes: toBytes(dataUrl.split(',')[1]) };
         res = await fetch('/api/extract-orderbird-pdf', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pdfBase64: dataUrl.split(',')[1] }),
         });
       } else {
         const { base64 } = await compressImage(file);
+        receipt = { kind: 'jpg', bytes: toBytes(base64) };
         res = await fetch('/api/extract-receipt-image', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ imageBase64: base64, mediaType: 'image/jpeg' }),
         });
       }
       const text = await res.text();
-      let json: { data?: unknown; error?: string };
+      let json: { data?: unknown; error?: string; receiptPages?: number };
       try { json = JSON.parse(text); } catch { throw new Error(text.slice(0, 120)); }
       if (!res.ok) throw new Error(json.error ?? 'Extraction failed');
+      if (receipt.kind === 'pdf') receipt = { kind: 'pdf', bytes: await firstPages(receipt.bytes, json.receiptPages ?? 0) };
       const r = json.data as {
         essenBrutto: number; getraenkeBrutto: number; trinkgeld?: number;
         receiptNumber?: string | null; paidTotal?: number | null; eventDate?: string | null;
@@ -1157,7 +1162,7 @@ export default function OutgoingBillsPage() {
       const used = ref ? bills.find(b => b.status !== 'cancelled' && b.bill_data?.tillPaid?.some(x => x.ref === ref)) : undefined;
       if (used && !window.confirm(`Receipt ${ref} was already deducted on bill ${used.invoice_number}. Deduct it here as well?`)) return;
       const paid = paidPerRate(sum7, sum19, r.paidTotal);
-      setTillReceipts(prev => [...prev, { id: uid(), ref, date: r.eventDate ?? '', b7: String(paid.brutto7), b19: String(paid.brutto19) }]);
+      setTillReceipts(prev => [...prev, { id: uid(), ref, date: r.eventDate ?? '', b7: String(paid.brutto7), b19: String(paid.brutto19), file: receipt }]);
       if ((r.trinkgeld ?? 0) > 0) setTillNote(`The receipt also shows a tip of ${fmtEur(r.trinkgeld!)}. It is not deducted.`);
     } catch (err) {
       alert(`Receipt not added: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -1174,7 +1179,7 @@ export default function OutgoingBillsPage() {
         import('@/components/bills/BillDocument'),
       ]);
       const data = buildBillData();
-      const blob = await pdf(<BillDoc data={data} />).toBlob();
+      const blob = await appendReceipts(await pdf(<BillDoc data={data} />).toBlob(), tillUsed.flatMap(r => r.file ? [r.file] : []), invoiceNumber);
       // Revoke any previous URL
       if (pendingPdfUrl) URL.revokeObjectURL(pendingPdfUrl);
       const url = URL.createObjectURL(blob);
@@ -1205,6 +1210,18 @@ export default function OutgoingBillsPage() {
     const storagePath = `outgoing-bills/${Date.now()}_${safeInv}.pdf`;
     const { error: upErr } = await supabase.storage.from('bills').upload(storagePath, pendingBlob, { contentType: 'application/pdf' });
     if (upErr) throw new Error(`PDF storage failed: ${upErr.message}`);
+    /* The receipts too, so editing the bill later can put them behind it again. */
+    const layout = buildBillData();
+    const tillFiles: (string | undefined)[] = [];
+    for (const [i, r] of tillUsed.entries()) {
+      if (!r.file) { tillFiles.push(undefined); continue; }
+      const path = storagePath.replace(/\.pdf$/, `_kasse${i + 1}.${r.file.kind}`);
+      const type = r.file.kind === 'pdf' ? 'application/pdf' : 'image/jpeg';
+      const { error } = await supabase.storage.from('bills').upload(path, new Blob([r.file.bytes as BlobPart], { type }), { contentType: type });
+      if (error) throw new Error(`Till receipt storage failed: ${error.message}`);
+      tillFiles.push(path);
+    }
+    layout.tillPaid = layout.tillPaid?.map((r, i) => ({ ...r, file: tillFiles[i] }));
     const { data: inserted, error: dbErr } = await supabase.from('outgoing_bills').insert({
       invoice_number:   invoiceNumber || null,
       invoice_date:     toIsoDate(billDate),
@@ -1244,7 +1261,7 @@ export default function OutgoingBillsPage() {
     if (inserted?.id) {
       const { error: bdErr } = await supabase
         .from('outgoing_bills')
-        .update({ bill_data: buildBillData() })
+        .update({ bill_data: layout })
         .eq('id', inserted.id);
       if (bdErr) console.warn('bill_data not stored (run add_outgoing_bill_data.sql):', bdErr.message);
     }
@@ -1337,9 +1354,9 @@ export default function OutgoingBillsPage() {
   const anzahlungBruttoN = anzahlungBill?.total_payable ?? 0;
   const anzahlungNettoN  = anzahlungBill?.net_total     ?? 0;
   /* A Bewirtungsbeleg is paid in full by definition, so it deducts nothing. */
-  const tillPaid: TillPaid[] = docKind === 'bewirtung' ? [] : tillReceipts
-    .map(r => ({ ref: r.ref.trim() || undefined, date: r.date || undefined, brutto7: round2(parseFloat(r.b7) || 0), brutto19: round2(parseFloat(r.b19) || 0) }))
-    .filter(r => r.brutto7 + r.brutto19 > 0);
+  const tillUsed = docKind === 'bewirtung' ? [] : tillReceipts.filter(r => (parseFloat(r.b7) || 0) + (parseFloat(r.b19) || 0) >= 0.01);
+  const tillPaid: TillPaid[] = tillUsed
+    .map(r => ({ ref: r.ref.trim() || undefined, date: r.date || undefined, brutto7: round2(parseFloat(r.b7) || 0), brutto19: round2(parseFloat(r.b19) || 0) }));
   const tillPaidN        = tillPaidTotals(tillPaid);
   const hasDeductions    = anzahlungBruttoN > 0 || ermaessigungN > 0 || tillPaidN.brutto > 0;
   const finalTotal       = billTotal - anzahlungBruttoN - ermaessigungN - tillPaidN.brutto;
@@ -1627,7 +1644,7 @@ export default function OutgoingBillsPage() {
   const deleteBill = async (id: string) => {
     if (!confirm('Delete this outgoing bill permanently?')) return;
     const bill = bills.find((b) => b.id === id);
-    if (bill?.file_path) await supabase.storage.from('bills').remove([bill.file_path]);
+    if (bill?.file_path) await supabase.storage.from('bills').remove([bill.file_path, ...(bill.bill_data?.tillPaid ?? []).flatMap(r => r.file ? [r.file] : [])]);
     await supabase.from('outgoing_bills').delete().eq('id', id);
     queryClient.invalidateQueries({ queryKey: ['outgoing-bills'] });
   };
@@ -1896,7 +1913,12 @@ export default function OutgoingBillsPage() {
         import('@react-pdf/renderer'),
         import('@/components/bills/BillDocument'),
       ]);
-      const blob = await pdf(<BillDoc data={nextData} />).toBlob();
+      const receipts = await Promise.all((nextData.tillPaid ?? []).flatMap(r => r.file ? [r.file] : []).map(async (path): Promise<ReceiptFile> => {
+        const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/bills/${path}`);
+        if (!res.ok) throw new Error('The attached till receipt could not be loaded, so the PDF was left as it is.');
+        return { bytes: new Uint8Array(await res.arrayBuffer()), kind: path.endsWith('.pdf') ? 'pdf' : 'jpg' };
+      }));
+      const blob = await appendReceipts(await pdf(<BillDoc data={nextData} />).toBlob(), receipts, nextData.invoiceNumber);
 
       // Overwriting the stored object has to happen server-side: the bucket's RLS
       // policy allows inserting a new object but not replacing one, so a
@@ -3683,6 +3705,7 @@ export default function OutgoingBillsPage() {
                             <X size={16} />
                           </button>
                         </div>
+                        {r.file && <p className="text-xs text-gray-500 mt-2">The receipt is attached behind the bill.</p>}
                         {otherDay && <p className="text-xs text-red-600 mt-2">The receipt is from {fmtDate(r.date)}, the event on this bill was on {billEventDate}.</p>}
                       </div>
                     );

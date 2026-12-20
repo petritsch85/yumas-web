@@ -16,6 +16,8 @@ export type TillPaid = {
   /** Gross paid at 7 % (food) and at 19 % (drinks), without any tip. */
   brutto7: number;
   brutto19: number;
+  /** The receipt itself in the bills bucket, appended to the PDF again when it is rebuilt. */
+  file?: string;
 };
 
 export type TillPaidTotals = {
