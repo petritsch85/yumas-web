@@ -31,7 +31,7 @@
  *
  * January and the fair lifts were revised on 17.12.2026: after --apply here, run
  * forecast-jan27.mjs, forecast-fairs27.mjs, forecast-eschborn27.mjs,
- * forecast-spring27.mjs, forecast-events27.mjs and forecast-jan27-raise.mjs, in that order, or their figures
+ * forecast-spring27.mjs, forecast-events27.mjs, forecast-jan27-raise.mjs and forecast-eschborn-spring27.mjs, in that order, or their figures
  * are lost.
  *
  * Closures and the weekly opening pattern decide which shifts get a figure.
