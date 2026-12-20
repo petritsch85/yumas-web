@@ -4,8 +4,12 @@
  * forecast-events27.mjs left last year's events above 5,000 € out as one-offs.
  * Three fell in January to April (Kühnhausen 6.5k, Procter & Gamble 6.0k,
  * Clearstream 5.9k) and were the whole gap to 2026. The customers may change, but
- * events of that size do come every year: 12k on the Monday to Thursday dinners of
- * 01.–18.03. (before the Easter holidays), 5k on those of April after them.
+ * events of that size do come every year: 17k.
+ *
+ * March and April are planned as one period. Both years have seven ordinary weeks and
+ * two Easter holiday weeks in it, but 2026 had four of the seven in March and 2027
+ * has three: the week that leaves March arrives in April. So 4k goes on the Monday
+ * to Thursday dinners of 01.–18.03. and 13k on those of 05.–29.04.
  * STILL TO BE SOLD: if nothing is booked by mid-February 2027, take it out again.
  *
  * Runs last, after forecast-jan27-raise.mjs; does nothing once its rows are tagged.
@@ -19,7 +23,7 @@ const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABA
 const apply = process.argv.includes('--apply');
 const backup = process.argv.find(a => a.startsWith('--backup='))?.slice(9);
 const TAG = ' · large spring events 20.12.2026 (to be sold)';
-const PERIODS = [['2027-03-01', '2027-03-18', 12000], ['2027-04-05', '2027-04-29', 5000]];
+const PERIODS = [['2027-03-01', '2027-03-18', 4000], ['2027-04-05', '2027-04-29', 13000]];
 
 const { data: loc } = await db.from('locations').select('id').eq('name', 'Eschborn').single();
 const { data: rows, error } = await db.from('sales_forecasts').select('*').eq('location_id', loc.id).eq('shift_type', 'dinner')
