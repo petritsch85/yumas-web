@@ -31,7 +31,7 @@ const SOURCE = 'January review 17.12.2026 · Jan 2025/2026 pattern · run-rate 0
 /* Mon…Sun; null = no shift that day. */
 const _ = null;
 const WEEKS = {
-  '2026-12-28': { Westend: { dinner: [_, _, _, _, _, 1400, 1150] }, Taunus: { dinner: [_, _, _, _, _, 800, _] } },
+  '2026-12-28': { Westend: { dinner: [_, _, _, _, _, 1400, 1150] } },
   '2027-01-04': {
     Westend:  { lunch: [1350, 1750, 1650, 1650, 1050], dinner: [_, 1050, 1000, 1350, 1500, 1500, 900] },
     Taunus:   { lunch: [800, 980, 1050, 1130, 640],    dinner: [_, 800, 850, 800, 1200, 1150, _] },
