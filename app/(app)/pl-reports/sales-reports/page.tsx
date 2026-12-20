@@ -342,15 +342,15 @@ const PAYMENT_FEE_FORECAST_PCT: Record<string, number> = Object.fromEntries(MONT
  * The driver of the cost forecast: COGS for such a month is its net sales ×
  * (1 − margin), and gross profit what is left. Red, as a figure somebody set;
  * the COGS and gross profit worked out from it are orange, like the sales
- * forecast they rest on. Once a month's supplier bills are in, those win.
+ * forecast they rest on. The supplier bills take over once the month is over,
+ * not with its first bill: a drinks contract spread over ten months had made
+ * 2027 show 792 € of COGS a month and a 99.7 % margin.
  * No split into food, drinks and packaging yet (agreed 09.11.2026).
+ *
+ * 2027 (agreed 20.12.2026): 70 % in January, then a quarter point more every
+ * month, up to 72.75 % in December, for the initiatives planned.
  */
-const GM_FORECAST: Record<string, number> = {
-  '2027-01': 72.5, '2027-02': 72.5, '2027-03': 72.5,
-  '2027-04': 73.5, '2027-05': 73.5, '2027-06': 73.5,
-  '2027-07': 74.5, '2027-08': 74.5, '2027-09': 74.5,
-  '2027-10': 75.0, '2027-11': 75.0, '2027-12': 75.0,
-};
+const GM_FORECAST: Record<string, number> = Object.fromEntries(MONTHS_2027.map((m, i) => [m, 70 + i * 0.25]));
 
 /** What SG&A came to in one month, split by line. */
 type OpexBucket = { lines: Record<string, number>; total: number };
@@ -8500,17 +8500,19 @@ export default function SalesReportsPage() {
                 packaging: a.packaging + b.packaging, total: a.total + b.total,
               });
               if (!colKey.startsWith('FY')) {
-                return colKey >= COGS_FROM ? (groupCogs[colKey] ?? null) : null;
+                return colKey >= COGS_FROM && gmDriver(colKey) === null ? (groupCogs[colKey] ?? null) : null;
               }
-              const months = Object.entries(groupCogs).filter(([k]) => k.startsWith(colKey.slice(2) + '-'));
+              /* A month still on its forecast margin is left out: its COGS come from there. */
+              const months = Object.entries(groupCogs).filter(([k]) => k.startsWith(colKey.slice(2) + '-') && gmDriver(k) === null);
               if (months.length === 0) return null;
               return months.reduce<CogsBucket>((acc, [, v]) => add(acc, v), { food: 0, drinks: 0, packaging: 0, total: 0 });
             };
 
             /* ── The cost forecast: a margin per month drives COGS ──────────── */
-            /** The margin set for a month, unless its bills are in — they win. */
+            /** The margin set for a month, until the month is over and its bills are in — then they win. */
+            const runningMonth = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' }).slice(0, 7);
             const gmDriver = (colKey: string): number | null =>
-              colKey.startsWith('FY') || groupCogs[colKey] ? null : (GM_FORECAST[colKey] ?? null);
+              colKey.startsWith('FY') || (colKey < runningMonth && groupCogs[colKey]) ? null : (GM_FORECAST[colKey] ?? null);
             const cogsForecastMonth = (month: string): number | null => {
               const g = gmDriver(month);
               return g === null ? null : grandTotal(month).total * (1 - g / 100);
