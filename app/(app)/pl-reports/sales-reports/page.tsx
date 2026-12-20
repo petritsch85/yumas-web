@@ -268,35 +268,15 @@ const LEVY_PAYEE = /berufsgenossenschaft|\bBGN\b|landeswohlfahrtsverband|integra
 /** The twelve months of 2027, for the cost forecast below. */
 const MONTHS_2027 = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`);
 
-/** Months set one by one (agreed 20.12.2026): shown as they stand, outside the band. */
-const STAFF_SET: Record<string, number> = {
-  '2026-12': 112500,
-  '2027-01': 114000, '2027-02': 115000, '2027-03': 116000,
-};
-
 const STAFF_PLACEHOLDER: Record<string, number> = {
   '2026-09': 110000,
   '2026-10': 103000,
   '2026-11': 113000,
-  /* 2027: the year's expected average, every month — then held between the
-     bounds in STAFF_BAND_2027 against that month's sales. Includes the levies
-     and the invoiced staff. */
-  ...Object.fromEntries(MONTHS_2027.map(m => [m, 104650])),
-  ...STAFF_SET,
+  '2026-12': 112500,
+  /* 2027: the same every month (agreed 20.12.2026), whatever the sales. The whole
+     cost: levies and invoiced staff included. */
+  ...Object.fromEntries(MONTHS_2027.map(m => [m, 115000])),
 };
-
-/**
- * Staff costs in a forecast month stay between these shares of its net sales
- * (agreed 10.11.2026): a strong month needs more people, so never under 45 %;
- * a weak one — August, December — is managed down, so never over 50 %.
- */
-/* …and never under 100.000 € in any month: there is only so far a team can be
-   cut back, which the 50 % cap would overrun in December. */
-/* Lowered by 2,65 % on 15.12.2026, with the 107.500 € average: all four were
-   agreed while the P&L took the journal's control total for the cost. May to
-   October 2026 that was 4.776 € a month too high, less 1.932 € for the levies
-   it left out: 2.844 € net. Before: 45 %, 50 %, 100.000 €. */
-const STAFF_BAND_2027 = { floor: 0.438, cap: 0.487, minEur: 97350 };
 
 /**
  * SG&A figures standing in until the real ones arrive, keyed line|month.
@@ -9107,14 +9087,7 @@ export default function SalesReportsPage() {
               const filed = groupPayroll[month];
               if (filed !== undefined) return { value: filed, filed: true };
               const typed = STAFF_PLACEHOLDER[month];
-              if (typed === undefined) return null;
-              if (!MONTHS_2027.includes(month) || month in STAFF_SET) return { value: typed, filed: false };
-              const sales = grandTotal(month).total;
-              const value = sales > 0
-                ? Math.max(STAFF_BAND_2027.minEur,
-                    Math.min(Math.max(typed, sales * STAFF_BAND_2027.floor), sales * STAFF_BAND_2027.cap))
-                : typed;
-              return { value, filed: false };
+              return typed === undefined ? null : { value: typed, filed: false };
             };
             /** Every month a column covers that has a payroll figure of either kind. */
             const payrollMonths = (colKey: string) => {
