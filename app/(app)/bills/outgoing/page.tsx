@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BillData, LineItem } from '@/components/bills/BillDocument';
 import { splitAdHocNet, EVENT_EFFECTIVE_RATE, type AdHocVat, netFromGross } from '@/lib/event-vat';
+import { paidPerRate, tillPaidTotals, type TillPaid } from '@/lib/till-paid';
 import { useT } from '@/lib/i18n';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -486,6 +487,12 @@ export default function OutgoingBillsPage() {
   const [showAnzahlungPicker,   setShowAnzahlungPicker]   = useState(false);
   const anzahlungPickerRef = useRef<HTMLDivElement>(null);
 
+  // Till receipts of the same evening: paid already, so taken off the bill
+  const [tillReceipts,   setTillReceipts]   = useState<{ id: string; ref: string; date: string; b7: string; b19: string }[]>([]);
+  const [readingTill,    setReadingTill]    = useState(false);
+  const [tillNote,       setTillNote]       = useState<string | null>(null);
+  const tillInputRef = useRef<HTMLInputElement>(null);
+
   // Ermässigung (discount)
   const [ermaessigung,          setErmaessigung]          = useState('');
   const [focusedErmaessigung,   setFocusedErmaessigung]   = useState(false);
@@ -632,8 +639,12 @@ export default function OutgoingBillsPage() {
     setBillIssuingLoc(source.issuing_location ?? '');
     setBillEventDate(source.event_date ? source.event_date.split('-').reverse().join('.') : '');
     setInputMode('brutto');
-    setEssenBrutto(String(source.net_food + source.vat_7));
-    setGetraenkeBrutto(String(source.net_drinks + source.vat_19));
+    /* The row holds what was left after the till; the Storno repeats the bill in full. */
+    const till = source.bill_data?.tillPaid ?? [];
+    const tp = tillPaidTotals(till);
+    setEssenBrutto(String(round2(source.net_food + source.vat_7 + tp.net7 + tp.vat7)));
+    setGetraenkeBrutto(String(round2(source.net_drinks + source.vat_19 + tp.net19 + tp.vat19)));
+    setTillReceipts(till.map(r => ({ id: uid(), ref: r.ref ?? '', date: r.date ?? '', b7: String(r.brutto7), b19: String(r.brutto19) })));
     setTrinkgeld(source.tips > 0 ? String(source.tips) : '');
     const origDate = source.invoice_date ? source.invoice_date.split('-').reverse().join('.') : '';
     setIntroText(makeStornoIntro(source.invoice_number ?? '', origDate));
@@ -1100,6 +1111,61 @@ export default function OutgoingBillsPage() {
     }
   };
 
+  /** A till receipt (Orderbird PDF or photo) whose amount is deducted from this bill. */
+  const addTillReceipt = async (file: File) => {
+    setReadingTill(true);
+    setTillNote(null);
+    try {
+      const isPdfFile = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      let res: Response;
+      if (isPdfFile) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Failed to read file'));
+          reader.onload = (e) => resolve(e.target?.result as string);
+          reader.readAsDataURL(file);
+        });
+        res = await fetch('/api/extract-orderbird-pdf', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pdfBase64: dataUrl.split(',')[1] }),
+        });
+      } else {
+        const { base64 } = await compressImage(file);
+        res = await fetch('/api/extract-receipt-image', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: base64, mediaType: 'image/jpeg' }),
+        });
+      }
+      const text = await res.text();
+      let json: { data?: unknown; error?: string };
+      try { json = JSON.parse(text); } catch { throw new Error(text.slice(0, 120)); }
+      if (!res.ok) throw new Error(json.error ?? 'Extraction failed');
+      const r = json.data as {
+        essenBrutto: number; getraenkeBrutto: number; trinkgeld?: number;
+        receiptNumber?: string | null; paidTotal?: number | null; eventDate?: string | null;
+        lineItems?: { total: number; taxCode: 'A' | 'B' | null; category?: string }[];
+      };
+      const items = r.lineItems ?? [];
+      const drink = (i: { taxCode: 'A' | 'B' | null; category?: string }) =>
+        i.taxCode ? i.taxCode === 'A' : i.category === 'drink' || i.category === 'fee';
+      const sum7  = items.length ? items.reduce((s, i) => drink(i) ? s : s + (i.total ?? 0), 0) : r.essenBrutto ?? 0;
+      const sum19 = items.length ? items.reduce((s, i) => drink(i) ? s + (i.total ?? 0) : s, 0) : r.getraenkeBrutto ?? 0;
+      if (sum7 + sum19 <= 0) throw new Error('No amounts found on it. Enter them by hand instead.');
+      if (r.paidTotal === 0) throw new Error('It was closed "auf Rechnung" with 0,00 €, so nothing was paid at the till and there is nothing to deduct.');
+      const ref = (r.receiptNumber ?? '').trim();
+      if (ref && tillReceipts.some(x => x.ref === ref)) throw new Error(`Receipt ${ref} is already deducted on this bill.`);
+      const used = ref ? bills.find(b => b.status !== 'cancelled' && b.bill_data?.tillPaid?.some(x => x.ref === ref)) : undefined;
+      if (used && !window.confirm(`Receipt ${ref} was already deducted on bill ${used.invoice_number}. Deduct it here as well?`)) return;
+      const paid = paidPerRate(sum7, sum19, r.paidTotal);
+      setTillReceipts(prev => [...prev, { id: uid(), ref, date: r.eventDate ?? '', b7: String(paid.brutto7), b19: String(paid.brutto19) }]);
+      if ((r.trinkgeld ?? 0) > 0) setTillNote(`The receipt also shows a tip of ${fmtEur(r.trinkgeld!)}. It is not deducted.`);
+    } catch (err) {
+      alert(`Receipt not added: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    } finally {
+      setReadingTill(false);
+    }
+  };
+
   const handleGenerate = async () => {
     setGenerating(true);
     try {
@@ -1147,12 +1213,13 @@ export default function OutgoingBillsPage() {
       customer_address: [street, postcode, city].filter(Boolean).join(', ') || null,
       issuing_location: billIssuingLoc || null,
       shift_type:       (billType !== 'monthly' ? (stornoSourceBill?.shift_type ?? 'dinner') : null) as 'dinner' | 'lunch' | null,
-      net_food:         billType !== 'monthly' ? (inputMode === 'catering' ? cateringNettoN : inputMode === 'adhoc' ? ahNetto7 : essenN) : 0,
-      net_drinks:       billType !== 'monthly' && inputMode !== 'catering' && inputMode !== 'adhoc' ? getraenkeN : inputMode === 'adhoc' ? ahNetto19 : 0,
-      net_total:        netto,
-      vat_7:            mwst7,
-      vat_19:           mwst19,
-      gross_total:      brutto,
+      /* Without what the till has already reported (lib/till-paid.ts). */
+      net_food:         (billType !== 'monthly' ? (inputMode === 'catering' ? cateringNettoN : inputMode === 'adhoc' ? ahNetto7 : essenN) : 0) - (billType !== 'monthly' ? tillPaidN.net7 : 0),
+      net_drinks:       (billType !== 'monthly' && inputMode !== 'catering' && inputMode !== 'adhoc' ? getraenkeN : inputMode === 'adhoc' ? ahNetto19 : 0) - (billType !== 'monthly' ? tillPaidN.net19 : 0),
+      net_total:        netto  - tillPaidN.netto,
+      vat_7:            mwst7  - tillPaidN.vat7,
+      vat_19:           mwst19 - tillPaidN.vat19,
+      gross_total:      brutto - tillPaidN.brutto,
       tips:             trinkgeldN,
       // Already paid when the document is raised, so there is nothing
       // outstanding and nothing for the P&L's Bills row to collect.
@@ -1181,6 +1248,9 @@ export default function OutgoingBillsPage() {
         .eq('id', inserted.id);
       if (bdErr) console.warn('bill_data not stored (run add_outgoing_bill_data.sql):', bdErr.message);
     }
+    /* Deducted once: the next bill made in this form must not deduct it again. */
+    setTillReceipts([]);
+    setTillNote(null);
     return storagePath;
   };
 
@@ -1266,8 +1336,15 @@ export default function OutgoingBillsPage() {
   const anzahlungBill    = bills.find((b) => b.id === anzahlungBillId) ?? null;
   const anzahlungBruttoN = anzahlungBill?.total_payable ?? 0;
   const anzahlungNettoN  = anzahlungBill?.net_total     ?? 0;
-  const hasDeductions    = anzahlungBruttoN > 0 || ermaessigungN > 0;
-  const finalTotal       = billTotal - anzahlungBruttoN - ermaessigungN;
+  /* A Bewirtungsbeleg is paid in full by definition, so it deducts nothing. */
+  const tillPaid: TillPaid[] = docKind === 'bewirtung' ? [] : tillReceipts
+    .map(r => ({ ref: r.ref.trim() || undefined, date: r.date || undefined, brutto7: round2(parseFloat(r.b7) || 0), brutto19: round2(parseFloat(r.b19) || 0) }))
+    .filter(r => r.brutto7 + r.brutto19 > 0);
+  const tillPaidN        = tillPaidTotals(tillPaid);
+  const hasDeductions    = anzahlungBruttoN > 0 || ermaessigungN > 0 || tillPaidN.brutto > 0;
+  const finalTotal       = billTotal - anzahlungBruttoN - ermaessigungN - tillPaidN.brutto;
+  /* The bill must list what the receipt paid for, or the customer gets it twice. */
+  const tillExceeds      = tillPaidN.brutto > 0 && (tillPaidN.vat7 > mwst7 + 0.02 || tillPaidN.vat19 > mwst19 + 0.02);
 
   const anzahlungFilteredBills = bills.filter((b) =>
     b.id !== anzahlungBillId &&
@@ -1276,6 +1353,7 @@ export default function OutgoingBillsPage() {
       b.customer_name.toLowerCase().includes(anzahlungSearch.toLowerCase()))
   );
 
+  const tillPaidKey = JSON.stringify(tillPaid);
   const buildBillData = useCallback((): BillData => {
     const isDinnerLike = billType === 'dinner' || billType === 'storno';
     const stornoOrigDate = stornoSourceBill?.invoice_date
@@ -1326,6 +1404,7 @@ export default function OutgoingBillsPage() {
       // The whole sum was taken before the document existed, so nothing is due.
       bereitsGezahlt:   docKind === 'bewirtung' ? billTotal : undefined,
       ermaessigung:     ermaessigungN > 0 ? ermaessigungN : undefined,
+      tillPaid:         tillPaid.length ? tillPaid : undefined,
       receiptImageDataUrl: includeReceipt && receiptDataUrl ? receiptDataUrl : undefined,
       storno: billType === 'storno' && stornoSourceBill ? {
         originalRef:  stornoSourceBill.invoice_number ?? '',
@@ -1335,7 +1414,7 @@ export default function OutgoingBillsPage() {
   }, [invoiceNumber, billDate, billEventDate, billIssuingLoc, billType, company, extra,
        contactName, street, postcode, city, poNumber, att, showLeist, leistStreet, leistPostcode, leistCity, introText, lineItems,
        essenBruttoN, getraenkeBruttoN, essenN, getraenkeN, mwstEssen, mwstGetraenke, trinkgeldN, compactTotals,
-       anzahlungBruttoN, anzahlungNettoN, anzahlungBill, ermaessigungN,
+       anzahlungBruttoN, anzahlungNettoN, anzahlungBill, ermaessigungN, tillPaidKey,
        includeReceipt, receiptDataUrl, stornoSourceBill,
        inputMode, cateringNettoN, cateringBruttoN, cateringDesc, cateringLines, adHocLines, adHocNet,
        ahNetto7, ahNetto19, ahTotalNetto, ahTotalBrutto]);
@@ -1686,6 +1765,30 @@ export default function OutgoingBillsPage() {
     };
   };
 
+  /**
+   * The stored row for an edited bill: what the till already reported comes off
+   * every figure, the deposit and discount off what is left to pay. The edit
+   * form does not change the deductions, so they are read from the layout;
+   * leaving them out once put STOXX 175-26 back to its full amount.
+   */
+  const withDeductions = (d: ReturnType<typeof derive>, bd: BillData | null | undefined) => {
+    const tp  = tillPaidTotals(bd?.tillPaid);
+    const anz = bd?.anzahlungBrutto ?? 0, erm = bd?.ermaessigung ?? 0;
+    const payable = bd?.docKind === 'bewirtung' ? 0 : d.payable - tp.brutto - anz - erm;
+    return {
+      rows: [
+        ...d.rows,
+        ['abzgl. an der Kasse bezahlt', -tp.brutto, tp.brutto > 0],
+        ['abzgl. Anzahlung',            -anz,       anz > 0],
+        ['abzgl. Ermässigung',          -erm,       erm > 0],
+        ['Restbetrag',                  payable,    tp.brutto + anz + erm > 0],
+      ] as [string, number, boolean][],
+      netFood: d.netFood - tp.net7, netDrinks: d.netDrinks - tp.net19, netTotal: d.netTotal - tp.netto,
+      vat7: d.vat7 - tp.vat7, vat19: d.vat19 - tp.vat19,
+      gross: d.gross - tp.brutto, tips: d.tips, payable,
+    };
+  };
+
   const saveEdit = async () => {
     if (!editingId || !editDraft) return;
     setSavingEdit(true);
@@ -1798,6 +1901,7 @@ export default function OutgoingBillsPage() {
       // Overwriting the stored object has to happen server-side: the bucket's RLS
       // policy allows inserting a new object but not replacing one, so a
       // browser-side upsert is rejected.
+      const row = withDeductions(d, nextData);
       const form = new FormData();
       form.append('file', blob, 'bill.pdf');
       form.append('payload', JSON.stringify({
@@ -1809,14 +1913,14 @@ export default function OutgoingBillsPage() {
         event_date:       editDraft.event_date       ?? null,
         issuing_location: editDraft.issuing_location ?? null,
         shift_type:       editDraft.shift_type       ?? null,
-        net_food:         round2(d.netFood),
-        net_drinks:       round2(d.netDrinks),
-        net_total:        round2(d.netTotal),
-        vat_7:            round2(d.vat7),
-        vat_19:           round2(d.vat19),
-        gross_total:      round2(d.gross),
-        tips:             round2(d.tips),
-        total_payable:    round2(d.payable),
+        net_food:         round2(row.netFood),
+        net_drinks:       round2(row.netDrinks),
+        net_total:        round2(row.netTotal),
+        vat_7:            round2(row.vat7),
+        vat_19:           round2(row.vat19),
+        gross_total:      round2(row.gross),
+        tips:             round2(row.tips),
+        total_payable:    round2(row.payable),
         bill_data:        nextData,
       }));
 
@@ -1861,7 +1965,7 @@ export default function OutgoingBillsPage() {
                                 {/* One set of inputs describing the bill as printed.
                                     Netto / MwSt / totals are derived, never typed. */}
                                 {editAmounts && editRecipient ? (() => {
-                                  const d = derive(editAmounts);
+                                  const d = withDeductions(derive(editAmounts), bill.bill_data);
                                   const setA = <K extends keyof AmountsDraft>(k: K, v: AmountsDraft[K]) =>
                                     setEditAmounts(a => a ? { ...a, [k]: v } : a);
                                   const fldBase = 'border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300';
@@ -3553,6 +3657,59 @@ export default function OutgoingBillsPage() {
                 )}
               </div>
 
+              {/* Already paid at the till */}
+              {docKind !== 'bewirtung' && (
+              <div>
+                <label className={labelCls}>Already paid at the till — upload the Orderbird receipt</label>
+                <div className="space-y-2">
+                  {tillReceipts.map(r => {
+                    const setR = (patch: Partial<typeof r>) => setTillReceipts(prev => prev.map(x => x.id === r.id ? { ...x, ...patch } : x));
+                    const otherDay = !!r.date && !!billEventDate && toIsoDate(billEventDate) !== r.date;
+                    return (
+                      <div key={r.id} className="p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                        <div className="flex items-start gap-3">
+                          <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <label className="text-xs text-gray-500">Receipt no.
+                              <input className={inputCls} value={r.ref} onChange={e => setR({ ref: e.target.value })} /></label>
+                            <label className="text-xs text-gray-500">Date
+                              <input type="date" className={inputCls} value={r.date} onChange={e => setR({ date: e.target.value })} /></label>
+                            <label className="text-xs text-gray-500">Drinks, gross (19%)
+                              <input type="number" step="0.01" min="0" className={inputCls} value={r.b19} onChange={e => setR({ b19: e.target.value })} /></label>
+                            <label className="text-xs text-gray-500">Food, gross (7%)
+                              <input type="number" step="0.01" min="0" className={inputCls} value={r.b7} onChange={e => setR({ b7: e.target.value })} /></label>
+                          </div>
+                          <button type="button" aria-label="Remove receipt" onClick={() => setTillReceipts(prev => prev.filter(x => x.id !== r.id))}
+                            className="text-gray-400 hover:text-red-500 transition-colors flex-shrink-0">
+                            <X size={16} />
+                          </button>
+                        </div>
+                        {otherDay && <p className="text-xs text-red-600 mt-2">The receipt is from {fmtDate(r.date)}, the event on this bill was on {billEventDate}.</p>}
+                      </div>
+                    );
+                  })}
+                  <input ref={tillInputRef} type="file" accept="application/pdf,image/*" className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) void addTillReceipt(f); e.target.value = ''; }} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" disabled={readingTill} onClick={() => tillInputRef.current?.click()}
+                      onDragOver={e => e.preventDefault()}
+                      onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f && !readingTill) void addTillReceipt(f); }}
+                      className="inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+                      {readingTill ? <Loader2 size={15} className="animate-spin" /> : <ReceiptText size={15} />}
+                      {readingTill ? 'Reading the receipt…' : tillReceipts.length ? 'Add another receipt' : 'Upload receipt (PDF or photo)'}
+                    </button>
+                    <button type="button" onClick={() => setTillReceipts(prev => [...prev, { id: uid(), ref: '', date: toIsoDate(billEventDate) ?? '', b7: '', b19: '' }])}
+                      className="px-2 py-2 text-xs font-semibold text-gray-500 hover:text-gray-800">
+                      Enter by hand
+                    </button>
+                  </div>
+                  {tillNote && <p className="text-xs text-gray-500">{tillNote}</p>}
+                  {tillExceeds
+                    ? <p className="text-xs font-semibold text-red-600">The receipt covers more {tillPaidN.vat19 > mwst19 + 0.02 ? 'drinks' : 'food'} than this bill lists. Add what was paid at the till to the bill first, otherwise the customer gets it deducted twice.</p>
+                    : tillReceipts.length > 0 && <p className="text-xs text-gray-500">The bill must list the whole evening, including what was paid at the till. Only the rest counts as sales here; the till has already reported this part.</p>}
+                </div>
+              </div>
+              )}
+
               {/* Ermässigung */}
               <div>
                 <label className={labelCls}>Ermässigung (Discount) (€)</label>
@@ -3704,6 +3861,15 @@ export default function OutgoingBillsPage() {
                       <td className="py-1 px-3 text-right tabular-nums text-xs text-red-600 border border-gray-200 border-t-0">− {fmtEur(anzahlungBruttoN)}</td>
                     </tr>
                   </>)}
+                  {tillPaidN.brutto > 0 && (
+                    <tr>
+                      <td className="py-2 px-3 text-gray-600 border border-gray-200 border-t-0">
+                        abzgl. an der Kasse bezahlt
+                        <span className="block text-xs text-gray-400">Netto {fmtEur(tillPaidN.netto)} · MwSt {fmtEur(tillPaidN.vat7 + tillPaidN.vat19)}</span>
+                      </td>
+                      <td className="py-2 px-3 text-right tabular-nums text-red-600 border border-gray-200 border-t-0">− {fmtEur(tillPaidN.brutto)}</td>
+                    </tr>
+                  )}
                   {ermaessigungN > 0 && (
                     <tr>
                       <td className="py-2 px-3 text-gray-600 border border-gray-200 border-t-0">abzgl. Ermässigung</td>
@@ -3727,7 +3893,7 @@ export default function OutgoingBillsPage() {
           {/* Generate button */}
           <button
             onClick={handleGenerate}
-            disabled={generating}
+            disabled={generating || readingTill}
             className="w-full flex items-center justify-center gap-2 bg-[#1B5E20] text-white py-3 rounded-lg text-sm font-bold hover:bg-[#2E7D32] transition-colors disabled:opacity-50"
           >
             <FileDown size={16} />
@@ -3876,6 +4042,9 @@ export default function OutgoingBillsPage() {
                       <div className="flex items-center justify-between">
                         <div>
                           <p className="text-base font-bold text-[#1B5E20] tabular-nums">{fmt(bill.total_payable)}</p>
+                          {tillPaidTotals(bill.bill_data?.tillPaid).brutto > 0 && (
+                            <p className="text-xs text-gray-400">{fmt(tillPaidTotals(bill.bill_data?.tillPaid).brutto)} paid at the till</p>
+                          )}
                           {bill.tips > 0 && (
                             <p className="text-xs text-amber-600">incl. {fmt(bill.tips)} tips</p>
                           )}
@@ -3966,7 +4135,12 @@ export default function OutgoingBillsPage() {
                           <td className="px-2 py-2 text-right tabular-nums text-gray-700">{fmt(bill.net_total)}</td>
                           <td className="px-2 py-2 text-right tabular-nums text-gray-900">{fmt(bill.gross_total)}</td>
                           <td className="px-2 py-2 text-right tabular-nums text-amber-700">{bill.tips > 0 ? fmt(bill.tips) : '—'}</td>
-                          <td className="px-2 py-2 text-right font-bold text-[#1B5E20] tabular-nums">{fmt(bill.total_payable)}</td>
+                          <td className="px-2 py-2 text-right font-bold text-[#1B5E20] tabular-nums">
+                            {fmt(bill.total_payable)}
+                            {tillPaidTotals(bill.bill_data?.tillPaid).brutto > 0 && (
+                              <span className="block text-[10px] font-normal text-gray-400" title="Paid at the till and deducted; Net and Gross show the rest">+ {fmt(tillPaidTotals(bill.bill_data?.tillPaid).brutto)} Kasse</span>
+                            )}
+                          </td>
                           <td className="px-2 py-2">
                             <select value={bill.status} onChange={(e) => updateStatus(bill.id, e.target.value)}
                               className={`text-xs font-semibold px-2 py-1 rounded-full border cursor-pointer focus:outline-none ${STATUS_STYLES[bill.status] ?? ''}`}>

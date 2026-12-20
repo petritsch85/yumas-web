@@ -51,6 +51,9 @@ A till receipt printed "auf Rechnung" often carries a block headed **Rechnungsem
 The restaurant's own address at the top (Yumas Restaurant, Rahmannstr. 1 …) is NEVER the recipient. If the receipt has no Rechnungsempfänger block, set "recipient" to null.
 Also read the receipt's own number ("Rechnung Nr. 9-12372") into "receiptNumber".
 
+## What was paid (both kinds)
+"paidTotal" is the amount actually settled, exactly as printed at the bottom after any discount, WITHOUT tip. For a receipt closed "auf Rechnung (-100%)" it is 0. Null only if it is not printed. This does not change how the other totals are read.
+
 ## Additional rules
 - The receipt often shows "auf Rechnung (-100%)" and a Total of 0,00 € — this means it was billed to a corporate account. IGNORE the discounted total. Use the **Zwischensumme** (subtotal before discount) as the real gross total.
 - All amounts must be plain numbers with dot as decimal (e.g. 958.00 not 958,00).
@@ -65,6 +68,7 @@ Also read the receipt's own number ("Rechnung Nr. 9-12372") into "receiptNumber"
   "trinkgeld": number,
   "subtotal": number,
   "documentTotal": number,
+  "paidTotal": "number or null",
   "eventDate": "YYYY-MM-DD or null",
   "issuingLocation": "Westend | Eschborn | Taunus | null",
   "receiptNumber": "string or null",

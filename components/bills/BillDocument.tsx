@@ -1,6 +1,7 @@
 import { Document, Page, View, Text, Image, StyleSheet } from '@react-pdf/renderer';
 import { YUMAS_LOGO_PATH } from './yumasLogo';
 import { splitAdHocNet, vatLabel, type AdHocVat } from '@/lib/event-vat';
+import { tillPaidTotals, type TillPaid } from '@/lib/till-paid';
 
 const YUMAS_LOGO = typeof window !== 'undefined'
   ? `${window.location.origin}${YUMAS_LOGO_PATH}`
@@ -72,6 +73,8 @@ export type BillData = {
   /** Heading and wording change for a Bewirtungsbeleg. */
   docKind?         : 'invoice' | 'bewirtung';
   ermaessigung?    : number;   // discount amount
+  /** Till receipts of the same evening, already paid and deducted (lib/till-paid.ts). */
+  tillPaid?        : TillPaid[];
   // Catering mode (mutually exclusive with essenBrutto/getraenkeBrutto)
   cateringNetto?        : number;
   cateringBrutto?       : number;
@@ -175,6 +178,32 @@ function AmtRowBold({ label, value }: { label: string; value: number }) {
   );
 }
 
+/** Each till receipt deducted, with the net and VAT the till has already reported. */
+function TillPaidRows({ list }: { list?: TillPaid[] }) {
+  return (
+    <>
+      {(list ?? []).map((r, i) => {
+        const t = tillPaidTotals([r]);
+        const bon = [r.ref ? `Bon ${r.ref}` : '', r.date ? `vom ${r.date.split('-').reverse().join('.')}` : ''].filter(Boolean).join(' ');
+        const row = (label: string, value: number) => (
+          <View style={[s.amountRow, { paddingLeft: 14 }]}>
+            <Text>{label}</Text><Text>{fmt(value)}</Text>
+          </View>
+        );
+        return (
+          <View key={i} style={{ marginTop: 6 }} wrap={false}>
+            <Text>{`abzgl. bereits an der Kasse bezahlt${bon ? ` (${bon})` : ''}`}</Text>
+            {row('Netto', t.netto)}
+            {t.vat7  > 0 && row('MwSt 7%',  t.vat7)}
+            {t.vat19 > 0 && row('MwSt 19%', t.vat19)}
+            {row('Brutto', t.brutto)}
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
 // ── PDF Component ─────────────────────────────────────────────────────────────
 export function BillDocument({ data }: { data: BillData }) {
   const isMonthly = data.type === 'monthly';
@@ -238,9 +267,10 @@ export function BillDocument({ data }: { data: BillData }) {
   const anzVat19    = data.anzahlungVat19  ?? 0;
   const ermaess     = data.ermaessigung    ?? 0;
   const paid        = data.bereitsGezahlt  ?? 0;
-  const hasDeduct   = anzBrutto > 0 || ermaess > 0 || paid > 0;
+  const tillBrutto  = tillPaidTotals(data.tillPaid).brutto;
+  const hasDeduct   = anzBrutto > 0 || ermaess > 0 || paid > 0 || tillBrutto > 0;
   const basePayable = isMonthly ? bruttoMonthly : gesamtBetrag;
-  const restbetrag  = basePayable - anzBrutto - ermaess - paid;
+  const restbetrag  = basePayable - anzBrutto - ermaess - paid - tillBrutto;
 
   return (
     <Document>
@@ -374,7 +404,28 @@ export function BillDocument({ data }: { data: BillData }) {
 
             {/* Final total */}
             <View style={{ marginTop: 2 }}>
-              <AmtRowBold label="Gesamtbetrag (zu zahlen)" value={cateringBruttoVal} />
+              {hasDeduct ? (
+                <>
+                  <AmtRowBold label="Gesamtbetrag" value={cateringBruttoVal} />
+                  <TillPaidRows list={data.tillPaid} />
+                  {anzBrutto > 0 && (
+                    <View style={s.amountRow}>
+                      <Text>{`abzgl. Anzahlung${data.anzahlungRef ? ` (Rg.-Nr. ${data.anzahlungRef})` : ''}`}</Text>
+                      <Text>{fmt(anzBrutto)}</Text>
+                    </View>
+                  )}
+                  {ermaess > 0 && (
+                    <View style={s.amountRow}>
+                      <Text>abzgl. Ermässigung</Text><Text>{fmt(ermaess)}</Text>
+                    </View>
+                  )}
+                  <View style={{ marginTop: 6 }}>
+                    <AmtRowBold label="Restbetrag (zu zahlen)" value={restbetrag} />
+                  </View>
+                </>
+              ) : (
+                <AmtRowBold label="Gesamtbetrag (zu zahlen)" value={cateringBruttoVal} />
+              )}
             </View>
           </View>
         )}
@@ -416,6 +467,7 @@ export function BillDocument({ data }: { data: BillData }) {
               {hasDeduct ? (
                 <>
                   <AmtRowBold label="Gesamtbetrag" value={ahTotalBrutto + tip} />
+                  <TillPaidRows list={data.tillPaid} />
                   {paid > 0 && (
                     <View style={s.amountRow}>
                       <Text>Bereits gezahlt</Text><Text>{fmt(paid)}</Text>
@@ -479,6 +531,7 @@ export function BillDocument({ data }: { data: BillData }) {
               {hasDeduct ? (
                 <>
                   <AmtRowBold label="Gesamtbetrag" value={gesamtBetrag} />
+                  <TillPaidRows list={data.tillPaid} />
                   {anzBrutto > 0 && (
                     <View style={{ marginTop: 6 }}>
                       <Text>{`abzgl. Anzahlung${data.anzahlungRef ? ` (Rg.-Nr. ${data.anzahlungRef})` : ''}`}</Text>
@@ -535,6 +588,7 @@ export function BillDocument({ data }: { data: BillData }) {
             {hasDeduct ? (
               <>
                 <AmtRowBold label="Gesamtbetrag" value={bruttoMonthly} />
+                <TillPaidRows list={data.tillPaid} />
                 {anzBrutto > 0 && (
                   <View style={{ marginTop: 6 }}>
                     <Text>{`abzgl. Anzahlung${data.anzahlungRef ? ` (Rg.-Nr. ${data.anzahlungRef})` : ''}`}</Text>
@@ -572,7 +626,7 @@ export function BillDocument({ data }: { data: BillData }) {
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
           {!data.storno && (
             <Text style={{ textAlign: 'center', lineHeight: 1.55, marginBottom: 14 }}>
-              {data.docKind === 'bewirtung' ? SETTLED : PAYMENT}
+              {data.docKind === 'bewirtung' || (tillBrutto > 0 && restbetrag < 0.005) ? SETTLED : PAYMENT}
             </Text>
           )}
           <Text style={{ textAlign: 'center', fontFamily: 'Courier-Bold', fontSize: 11 }}>Vielen Dank!</Text>

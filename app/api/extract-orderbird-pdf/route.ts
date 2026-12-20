@@ -20,6 +20,10 @@ You will receive an Orderbird POS receipt (Rechnung) as a PDF. These are corpora
    - Feuerbachstr / Feuerbachstraße / 60325 Frankfurt → "Westend"
    - Taunusstr / Taunusstraße / 60329 Frankfurt → "Taunus"
 
+## What was paid
+- receiptNumber: the receipt's own number (e.g. "29-89444"), or null.
+- paidTotal: the amount actually settled at the till, exactly as printed at the very bottom ("Total" / "Summe" after any discount), WITHOUT tip. For a receipt closed "Auf Rechnung (-100%)" this is 0. Null only if it is not printed.
+
 ## Rules
 - All amounts must be plain numbers with dot as decimal (e.g. 595.00 not 595,00).
 - If a field cannot be determined, use null for strings and 0 for numbers.
@@ -40,6 +44,8 @@ If the recipient block is not present or cannot be determined, use null for all 
   "essenBrutto": number,
   "getraenkeBrutto": number,
   "trinkgeld": number,
+  "receiptNumber": "string or null",
+  "paidTotal": "number or null",
   "eventDate": "YYYY-MM-DD or null",
   "issuingLocation": "Westend | Eschborn | Taunus | null",
   "recipientCompany": "string or null",
