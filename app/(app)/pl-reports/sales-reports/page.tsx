@@ -2605,6 +2605,10 @@ export default function SalesReportsPage() {
   const { data: closureDays = [], refetch: refetchClosures } = useQuery({
     queryKey: ['closure-days', location?.id],
     enabled:  !!location,
+    /* Fresh every time the tab is looked at: a closure entered elsewhere — or
+       by a script — must shade its day at once, not after the cache expires. */
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
     queryFn: async () => {
       const { data } = await supabase
         .from('closure_days')
