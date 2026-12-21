@@ -125,6 +125,7 @@ const ORDER_RE = new RegExp(
   `(\\d+)${SEP}` +                          // running index
   `(?:(Ja|Nein)${SEP})?` +                  // Wolt+, a column Wolt omits when no order used it
   `(\\d+)${SEP}` +                          // order number
+  `(?:[\\w#-]+${SEP})?` +                    // Order ID, a column Wolt added in December 2026
   `([\\d.]+,\\d{2})${SEP}` +                // gross
   `([\\d.]+,\\d{2})`,                       // net
   'g',
@@ -224,7 +225,7 @@ export function parseWoltSalesReport(text: string): WoltOrder[] {
   // A period with no orders is legitimate — a closed week reports none — but so
   // is a layout this parser no longer understands. They are told apart by the
   // report's own total line.
-  if (orders.length === 0 && !/Summes+0,00/.test(text)) {
+  if (orders.length === 0 && !/Summe\s+0,00/.test(text)) {
     throw new WoltSalesParseError(
       'No orders could be read from the Wolt sales report, and it does not report an empty period.',
     );
