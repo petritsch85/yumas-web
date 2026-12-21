@@ -6260,7 +6260,7 @@ export default function SalesReportsPage() {
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
           {/* ── Closures panel ── */}
           {showClosuresPanel && (
-            <div className="mb-4 border border-red-200 rounded-xl bg-white shadow-sm overflow-hidden">
+            <div className="shrink-0 mb-4 border border-red-200 rounded-xl bg-white shadow-sm overflow-hidden">
               <div className="bg-red-50 border-b border-red-200 px-4 py-3 flex items-center justify-between">
                 <span className="text-xs font-bold text-red-700 uppercase tracking-wider flex items-center gap-2">
                   <Ban size={13} /> Closure Days{location ? ` — ${location.name}` : ''}
@@ -6339,7 +6339,7 @@ export default function SalesReportsPage() {
 
           {/* ── Forecast settings panel ── */}
           {showForecastPanel && (
-            <div className="mb-4 border border-gray-200 rounded-xl bg-white shadow-sm overflow-y-auto max-h-[80vh]">
+            <div className="shrink-0 mb-4 border border-gray-200 rounded-xl bg-white shadow-sm overflow-y-auto max-h-[80vh]">
               <div className="bg-gray-50 border-b border-gray-200 px-4 py-3 flex items-center justify-between sticky top-0 z-10 rounded-t-xl">
                 <span className="text-xs font-bold text-gray-600 uppercase tracking-wider flex items-center gap-2">
                   <SlidersHorizontal size={13} /> Forecast Settings{location ? ` — ${location.name}` : ''}
