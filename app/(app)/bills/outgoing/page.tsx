@@ -280,7 +280,7 @@ export default function OutgoingBillsPage() {
   const [editDraft,  setEditDraft]  = useState<Partial<OutgoingBill> | null>(null);
   /** Recipient block for the bill being edited — only populated when the bill has
    *  stored bill_data, i.e. when its PDF can actually be regenerated. */
-  type RecipientDraft = { company: string; extra: string; contact: string; street: string; postcode: string; city: string };
+  type RecipientDraft = { company: string; extra: string; contact: string; street: string; postcode: string; city: string; po: string; att: string };
   const [editRecipient, setEditRecipient] = useState<RecipientDraft | null>(null);
   const [regenerating,  setRegenerating]  = useState(false);
 
@@ -1671,6 +1671,8 @@ export default function OutgoingBillsPage() {
           street:   r.street   ?? '',
           postcode: r.postcode ?? '',
           city:     r.city     ?? '',
+          po:       r.poNumber ?? '',
+          att:      r.att      ?? '',
         }
       : null);
     const mode: BillMode =
@@ -1885,6 +1887,8 @@ export default function OutgoingBillsPage() {
           street:   editRecipient.street.trim(),
           postcode: editRecipient.postcode.trim(),
           city:     editRecipient.city.trim(),
+          poNumber: editRecipient.po.trim()  || undefined,
+          att:      editRecipient.att.trim() || undefined,
         },
         // Only the fields belonging to this bill's mode are written back, so a
         // dinner bill never gains stray adHocLines and vice versa.
@@ -2075,6 +2079,8 @@ export default function OutgoingBillsPage() {
                                             { label: 'Street',     key: 'street'   as const, ph: 'Kölner Str. 5' },
                                             { label: 'Postcode',   key: 'postcode' as const, ph: '65760' },
                                             { label: 'City',       key: 'city'     as const, ph: 'Eschborn' },
+                                            { label: 'PO number',  key: 'po'       as const, ph: 'printed as "PO …"' },
+                                            { label: 'Att',        key: 'att'      as const, ph: 'optional' },
                                           ]).map(({ label, key, ph }) => (
                                             <div key={key}>
                                               <label className={lbl}>{label}</label>
