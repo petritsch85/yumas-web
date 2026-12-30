@@ -350,19 +350,11 @@ const GM_FORECAST: Record<string, number> = Object.fromEntries(MONTHS_2027.map((
  * SG&A expected for a month whose bills are still coming in, keyed line|month.
  *
  * The line shows this or what is booked, whichever is more, until the month is
- * closed; from then on the bills alone. December 2026 (20.12.2026), from
- * September to November without one-offs: software without September's hardware,
- * repairs without the Lufttechnik Wartung and the G + K vehicle; other is the
- * usual 1.7k plus Gothaer's 3.7k insurance, booked already.
+ * closed; from then on the bills alone. December 2026 had such figures until
+ * 30.12.2026, when the owner switched it back to the bills received (staff,
+ * rent, utilities and payment fees keep their own forecasts above).
  */
-const SGA_EXPECTED: Record<string, number> = {
-  'software|2026-12':  2700,
-  'delivery|2026-12':  650,
-  'cleaning|2026-12':  2000,
-  'marketing|2026-12': 2400,
-  'repairs|2026-12':   4000,
-  'other|2026-12':     5400,
-};
+const SGA_EXPECTED: Record<string, number> = {};
 
 /** A month stays open to the 10th of the next one: its last bills arrive in those days. */
 const firstOpenMonth = () => new Date(Date.now() - 10 * 864e5)
