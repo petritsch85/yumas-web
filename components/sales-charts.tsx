@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase-browser';
 import { dailySalesActuals } from '@/lib/daily-sales-actuals';
 import { forecastCustomers, loadCustomers } from '@/lib/customer-data';
-import { WeekdaySalesCharts } from '@/components/weekday-sales-charts';
+import { WeekdaySalesCharts, WeekdayMonthlyCharts } from '@/components/weekday-sales-charts';
 import { WeekdayCustomerCharts, type ChannelDay } from '@/components/weekday-customer-charts';
 
 /**
@@ -19,6 +19,11 @@ import { WeekdayCustomerCharts, type ChannelDay } from '@/components/weekday-cus
  */
 
 const FROM = '2026-07-01';
+/* The monthly charts: last year reported, this year forecast, month by month. */
+const monthlyRange = (today: string) => {
+  const y = Number(today.slice(0, 4));
+  return { from: `${y - 1}-01`, until: `${y}-12` };
+};
 const berlinToday = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
 /* The forecast now runs a year ahead; the charts show it to the end of next
    month, so the history keeps its width. */
@@ -26,6 +31,7 @@ const forecastUntil = (today: string) => {
   const [y, m] = today.split('-').map(Number);
   return new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10);
 };
+const monthLabelLong = (m: string) => new Date(m + '-15T12:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
 type Loc = { id: string; name: string };
 type Shift = 'day' | 'lunch' | 'dinner';
 const SHIFTS: [Shift, string][] = [['day', 'All day'], ['lunch', 'Lunch'], ['dinner', 'Dinner']];
@@ -37,19 +43,22 @@ export function SalesCharts({ locations }: { locations: Loc[] }) {
   const [shift, setShift] = useState<Shift>('day');
   const today = berlinToday();
   const ids = locations.map(l => l.id);
+  const range = monthlyRange(today);
+  const loadFrom = `${range.from}-01` < FROM ? `${range.from}-01` : FROM;
+  const loadUntil = `${range.until}-31` > forecastUntil(today) ? `${range.until}-31` : forecastUntil(today);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['sales-charts', FROM, today, ids.join()],
+    queryKey: ['sales-charts', loadFrom, loadUntil, today, ids.join()],
     enabled: locations.length > 0,
     queryFn: async () => {
       const [actuals, forecasts, reported] = await Promise.all([
-        dailySalesActuals(supabase, locations, FROM, today),
+        dailySalesActuals(supabase, locations, loadFrom, today),
         (async () => {
           const rows: ForecastRow[] = [];
           for (let p = 0; ; p++) {
             const { data: page, error: e } = await supabase.from('sales_forecasts')
               .select('location_id,forecast_date,shift_type,net_total')
-              .in('location_id', ids).gte('forecast_date', today).lte('forecast_date', forecastUntil(today))
+              .in('location_id', ids).gte('forecast_date', today).lte('forecast_date', loadUntil)
               .order('forecast_date').range(p * 1000, p * 1000 + 999);
             if (e) throw new Error(e.message);
             rows.push(...((page ?? []) as ForecastRow[]));
@@ -87,6 +96,7 @@ export function SalesCharts({ locations }: { locations: Loc[] }) {
     }
     for (const r of data.forecasts) {
       if (!wanted(r.location_id, r.shift_type)) continue;
+      if (r.forecast_date > forecastUntil(today)) continue;
       if (r.forecast_date === today && data.reported.has(`${r.location_id}|${r.shift_type}`)) continue;
       forecast[r.forecast_date] = (forecast[r.forecast_date] ?? 0)
         + forecastCustomers(Number(r.net_total), r.location_id, r.shift_type as 'lunch' | 'dinner', customers.data.perCustomer);
@@ -97,6 +107,7 @@ export function SalesCharts({ locations }: { locations: Loc[] }) {
   const { days, forecast } = useMemo(() => {
     const days: Record<string, number> = {}, forecast: Record<string, number> = {};
     if (!data) return { days, forecast };
+    /* The daily charts stop at the end of next month; the monthly ones run on. */
     for (const [key, v] of Object.entries(data.actuals)) {
       const [loc, date, sh] = key.split('|');
       if (scope !== 'group' && loc !== scope) continue;
@@ -113,6 +124,7 @@ export function SalesCharts({ locations }: { locations: Loc[] }) {
     }
     return { days, forecast };
   }, [data, scope, shift, today]);
+  const dailyForecast = useMemo(() => Object.fromEntries(Object.entries(forecast).filter(([d]) => d <= forecastUntil(today))), [forecast, today]);
 
   const failed = error ?? (measure === 'customers' ? customers.error : null);
   const scopeName = scope === 'group' ? 'Group — all restaurants' : locations.find(l => l.id === scope)?.name ?? '';
@@ -156,8 +168,12 @@ export function SalesCharts({ locations }: { locations: Loc[] }) {
         <WeekdayCustomerCharts {...guests} from={FROM} today={today}
           title={`Customers · ${shiftName} by weekday since 1 July 2026 · ${scopeName}`} />
       ) : (
-        <WeekdaySalesCharts days={days} forecast={forecast} from={FROM} today={today}
-          title={`Total net sales · ${shiftName} by weekday since 1 July 2026 · ${scopeName}`} />
+        <>
+          <WeekdaySalesCharts days={days} forecast={dailyForecast} from={FROM} today={today}
+            title={`Total net sales · ${shiftName} by weekday since 1 July 2026 · ${scopeName}`} />
+          <WeekdayMonthlyCharts days={days} forecast={forecast} from={range.from} until={range.until} today={today}
+            title={`Typical day (median) · ${shiftName} by weekday and month, ${monthLabelLong(range.from)} – ${monthLabelLong(range.until)} · ${scopeName}`} />
+        </>
       )}
     </div>
   );

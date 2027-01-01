@@ -42,6 +42,10 @@ export function weekdayStats(values: number[]) {
   return { n: values.length, median, mean, swing: median > 0 ? (mad / median) * 100 : 0 };
 }
 
+/** A weekday worth a chart: open on a few days at least, or forecast to open. */
+const MIN_OPEN_DAYS = 4;
+const tradingDay = (openDays: number, forecast: boolean) => forecast || openDays >= MIN_OPEN_DAYS;
+
 type Point = { date: string; value: number | null; forecast: number | null };
 
 export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: {
@@ -80,9 +84,10 @@ export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: 
         {byWeekday.map((points, i) => {
           /* Completed days only: today's takings are still coming in. */
           const open = points.filter(p => p.date < today && (p.value ?? 0) > 0);
-          /* A shift that never runs on this weekday — lunch at the weekend — has
-             nothing to show, so it gets no chart rather than an empty one. */
-          if (!open.length && !points.some(p => p.forecast || p.value)) return null;
+          /* A shift that doesn't run on this weekday — lunch at the weekend — gets
+             no chart. A day or two it did open for an event (Westend's one
+             Saturday lunch) does not make it a trading day. */
+          if (!tradingDay(open.length, points.some(p => p.forecast))) return null;
           const { n, median: avg, mean, swing } = weekdayStats(open.map(p => p.value as number));
           return (
             <div key={WEEKDAYS[i]} className="border border-gray-200 rounded-xl bg-white shadow-sm px-3 pt-3 pb-1">
@@ -112,6 +117,115 @@ export function WeekdaySalesCharts({ days, forecast = {}, from, today, title }: 
                     {/* Stacked, because today can be both: lunch reported, dinner still forecast. */}
                     <Bar dataKey="value" stackId="day" fill={BAR} maxBarSize={18} />
                     <Bar dataKey="forecast" stackId="day" fill={FORECAST_BAR} radius={[4, 4, 0, 0]} maxBarSize={18} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLabel = (m: string) => `${MONTH_NAMES[Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
+type MonthPoint = { month: string; value: number | null; forecast: number | null; n: number };
+
+/**
+ * A typical day of each weekday, month by month: the median of that weekday's
+ * open days in the month (closed days left out), reported months in green, the
+ * forecast months in orange.
+ *
+ * The daily charts show every day since July; this one shows the level moving
+ * over the seasons and what the forecast expects of the same weekday a year on,
+ * so a forecast month can be set against the same month last year.
+ * A month still running takes its reported days and the forecast for the rest,
+ * and counts as forecast.
+ */
+export function WeekdayMonthlyCharts({ days, forecast = {}, from, until, today, title }: {
+  days: Record<string, number>;
+  forecast?: Record<string, number>;
+  /** First month shown, "2026-01". */
+  from: string;
+  /** Last month shown, "2027-12". */
+  until: string;
+  today: string;
+  title: string;
+}) {
+  const months: string[] = [];
+  for (let [y, m] = from.split('-').map(Number); `${y}-${String(m).padStart(2, '0')}` <= until; m === 12 ? (y++, m = 1) : m++) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+  }
+  /* weekday → month → the open days' takings, and whether any is a forecast. */
+  const cells = WEEKDAYS.map(() => new Map<string, { values: number[]; planned: boolean }>());
+  const reportedDays = WEEKDAYS.map(() => 0);
+  const last = new Date(Date.UTC(Number(until.slice(0, 4)), Number(until.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  for (const t = new Date(`${from}-01T12:00:00Z`); ; t.setUTCDate(t.getUTCDate() + 1)) {
+    const d = t.toISOString().slice(0, 10);
+    if (d > last) break;
+    const wd = (t.getUTCDay() + 6) % 7;
+    const reported = d < today ? days[d] ?? 0 : 0;
+    const planned = d >= today ? (days[d] ?? 0) + (forecast[d] ?? 0) : 0;
+    const v = reported || planned;
+    if (!(v > 0)) continue;
+    if (reported) reportedDays[wd]++;
+    const cell = cells[wd].get(d.slice(0, 7)) ?? { values: [], planned: false };
+    cell.values.push(v);
+    if (!reported) cell.planned = true;
+    cells[wd].set(d.slice(0, 7), cell);
+  }
+
+  return (
+    <div className="mt-6 shrink-0">
+      <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
+        <div className="text-xs font-bold uppercase tracking-widest text-gray-500">{title}</div>
+        <div className="flex items-center gap-3 text-[11px] text-gray-500">
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: BAR }} /> Reported</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: FORECAST_BAR }} /> Forecast</span>
+        </div>
+      </div>
+      <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
+        {cells.map((byMonth, i) => {
+          const points: MonthPoint[] = months.map(m => {
+            const c = byMonth.get(m);
+            if (!c) return { month: m, value: null, forecast: null, n: 0 };
+            const med = Math.round(middle([...c.values].sort((a, b) => a - b)));
+            const isForecast = c.planned;
+            return { month: m, value: isForecast ? null : med, forecast: isForecast ? med : null, n: c.values.length };
+          });
+          const hasForecast = points.some(p => p.forecast);
+          if (!tradingDay(reportedDays[i], hasForecast)) return null;
+          /* Full years side by side: the reported year's typical month against
+             the forecast year's, median of the monthly medians each. */
+          const year = (y: string, key: 'value' | 'forecast') =>
+            middle(points.filter(p => p.month.startsWith(y) && p[key]).map(p => p[key] as number).sort((a, b) => a - b));
+          const y1 = from.slice(0, 4), y2 = until.slice(0, 4);
+          const a = year(y1, 'value'), b = year(y2, 'forecast');
+          return (
+            <div key={WEEKDAYS[i]} className="border border-gray-200 rounded-xl bg-white shadow-sm px-3 pt-3 pb-1">
+              <div className="flex items-baseline justify-between px-1 gap-2">
+                <span className="text-sm font-bold text-gray-800">{WEEKDAYS[i]}s</span>
+                <span className="text-[11px] text-gray-500 tabular-nums">
+                  {y1} {a ? `${eur(a)} €` : '—'} · {y2} {b ? `${eur(b)} €` : '—'}
+                  {a > 0 && b > 0 && <> · <span style={{ color: b >= a ? '#166534' : '#b91c1c' }}>{b >= a ? '+' : ''}{Math.round((b / a - 1) * 100)}%</span></>}
+                </span>
+              </div>
+              <div style={{ height: 170 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={points} margin={{ top: 10, right: 4, bottom: 0, left: 0 }} barCategoryGap={2}>
+                    <CartesianGrid vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="month" tickFormatter={monthLabel} tick={{ fontSize: 10, fill: '#9ca3af' }}
+                      tickLine={false} axisLine={{ stroke: '#e5e7eb' }} interval="preserveStartEnd" minTickGap={14} />
+                    <YAxis domain={[0, 'auto']} width={44} tick={{ fontSize: 10, fill: '#9ca3af' }}
+                      tickLine={false} axisLine={false} tickFormatter={v => v >= 1000 ? `${(v / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })}k` : String(Math.round(v))} />
+                    <Tooltip cursor={{ fill: 'rgba(15,23,42,0.05)' }}
+                      formatter={(v, name, item) => [`${eur(Number(v))} € (median of ${(item?.payload as MonthPoint)?.n ?? 0} days)`, name === 'forecast' ? 'Forecast' : 'Reported']}
+                      labelFormatter={l => monthLabel(String(l))}
+                      contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#e5e7eb' }} />
+                    {a > 0 && <ReferenceLine y={a} stroke="#6b7280" strokeDasharray="4 3" />}
+                    <Bar dataKey="value" stackId="m" fill={BAR} radius={[4, 4, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="forecast" stackId="m" fill={FORECAST_BAR} radius={[4, 4, 0, 0]} maxBarSize={18} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
