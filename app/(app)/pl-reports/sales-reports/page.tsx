@@ -2821,7 +2821,9 @@ export default function SalesReportsPage() {
    * with a full-year subtotal closing each year.
    */
   const monthCols = useMemo(() => {
-    const keys = Object.keys(monthMapAll).sort();
+    /* Forecast months count too: 2027 has no Z-report yet, but its forecast
+       belongs on the sheet next to 2026. */
+    const keys = [...Object.keys(monthMapAll), ...Object.keys(monthlySummary)].filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
     if (keys.length === 0) return [] as { type: 'month' | 'fy'; year: number; month: number; key: string }[];
     const firstY = Number(keys[0].slice(0, 4));
     const lastY  = Number(keys[keys.length - 1].slice(0, 4));
@@ -2833,7 +2835,7 @@ export default function SalesReportsPage() {
       cols.push({ type: 'fy', year: y, month: 0, key: `FY${y}` });
     }
     return cols;
-  }, [monthMapAll]);
+  }, [monthMapAll, monthlySummary]);
 
   /** A year's twelve months added together, for its FY column. */
   const fyTotalFor = useCallback((y: number): MonthlyReportData | null => {
